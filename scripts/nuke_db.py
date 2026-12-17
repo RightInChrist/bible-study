@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from api.db.backup import backup_now
+from api.db.backup import BackupError, backup_now
 from api.settings import get_settings
 from scripts.restore_backup import api_is_up
 
@@ -29,7 +29,15 @@ def nuke_database(
     if not db_path.exists():
         print(f"no database at {db_path}")
         return 0
-    backup_path = backup_now(db_path, "manual")
+    try:
+        backup_path = backup_now(db_path, "manual")
+    except BackupError as exc:
+        print(f"refusing to delete {db_path}: backup failed: {exc}")
+        print(
+            "restore a backup with `make restore FILE=<backup>`, or remove the "
+            "unreadable file by hand."
+        )
+        return 1
     print(f"backed up to {backup_path}")
     for suffix in ("", "-wal", "-shm"):
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
