@@ -172,10 +172,14 @@ Each old sentence is classified by its block:
   - `delete` → a start bound goes to the first new sentence after the block, and an end bound to the last new sentence before it. If a row's range becomes empty, the reimport refuses with `409 overlay_range_emptied`. *Reasoned, not executed:* re-segmentation redistributes the same words, so between two `equal` anchors both sides of a block are non-empty (always `replace`, never `delete`). A `delete` needs Greek text removed from the SBLGNT fixture, which no planned change does.
 
   Every rewritten row is listed in the response as `overlay_bounds_rewritten`.
-- **Cosmetic changes (D4).** Migration `0004` adds `sentence_text_changes(sentence_id → sentences, old_text, new_text, fixture_version, recorded_at)`. The reimport appends one row per cosmetic change on a sentence with dependent work, and remaps move these rows too. They are surfaced in three places:
-  - `cosmetic_changes` in the reimport response and in the `409` details;
-  - an informational "Greek punctuation changes" section on the orphan page, with no action required;
-  - `provenance.greek_changes` on the GSV JSON sentence, with a note on the GSV page.
+- **Greek changes under attached work (D4, and every remap).** Migration `0004` adds `sentence_text_changes(sentence_id → sentences, kind, old_text, new_text, fixture_version, recorded_at)`, with `kind` one of `cosmetic | remap_text_changed | remap_resegmented`. Rows are appended in two cases:
+  - `cosmetic`: one row per cosmetic change on a sentence with dependent work (including the punctuation difference on a `sentence_id_remapped`).
+  - `remap_text_changed` / `remap_resegmented`: one row on the target sentence for every `remap` disposition whose old raw text differs from the target's new raw text. The kind follows the orphan's reason. `old_text` is the old sentence's Greek and `new_text` the target's, so a merge (a candidate made against half of the new sentence) is recorded as such. A text-changed or resegmented remap is a stronger change than a cosmetic one, so it must never be the one the GSV hides.
+
+  Remaps move existing rows too. All kinds are surfaced in three places:
+  - `cosmetic_changes` (kind `cosmetic`) and `remap_text_changes` (the other kinds) in the reimport response; the `409` details carry `cosmetic_changes`;
+  - an informational "Greek changes" section on the orphan page, with no action required;
+  - `provenance.greek_changes` on the GSV JSON sentence (each entry with its `kind`), with a note on the GSV page. A `remap_*` entry is shown as a warning: the winning translation was made against different Greek.
 
 **D-iii. Dispositions.**
 - **Sentence dispositions**, keyed by old `sentence_id`:
@@ -187,6 +191,7 @@ Each old sentence is classified by its block:
   - Conflicts are computed against the **post-remap** state, before any write. Two rankings landing on one target, a ranking landing on a target that keeps its own, or a colliding tie-break → `409 remap_conflict` listing the pairs. Gavin resolves it by deleting one side.
   - `hidden_combos` collisions are deduplicated, keeping the earliest `hidden_at`, because both rows say the same thing.
   - A remap moves `rankings`, `ranking_entries`, `tie_break_decisions`, `hidden_combos`, `claude_candidates`, per-sentence `generation_run_items`, non-`CHAPTER_BUNDLE` `source_snapshots`, and `sentence_text_changes`.
+  - A remapped `source_snapshots` row keeps its `payload_json` and `snapshot_hash`, which name the old sentence ID. That is intentional: the payload is the historical record of what the agent saw. `sources_seen` and provenance read the row's `sentence_id` for location, never the payload's.
 - **`CHAPTER_BUNDLE` snapshots are outside sentence dispositions.** They're anchored on `mat-{ch}-1` (P13d), which every import recreates, and the anchor makes no claim about Greek content.
 - **Delete, child-first:**
   1. `ranking_entries` and `tie_break_decisions`: the sentence's own rows, plus any that reference its candidates;
@@ -224,15 +229,15 @@ A request in the old shape gets `422` (`extra="forbid"`).
   - `orphan_sentences[]`: `sentence_id_old`, `reason`, `aligned_old`, `aligned_new`, `old_text`, `new_texts`, `suggested_target`, `alternatives`, and `dependents`. `dependents` lists the candidates (id, prompt, source set, model, date, excerpt), the ranking (status, entry count, tie-break), and the hidden-combo and run-item counts.
   - `orphan_ranges[]`: `range_key`, `reason`, `old_bounds`, `new_bounds`, `head_overlay_id`, `head_rejected`.
   - `cosmetic_changes[]`, a preview of `overlay_bounds_rewritten[]`, `fingerprint` (a hash of the orphan set), and `total`.
-- **`ReimportResponse` adds:** `backup_path`, `cosmetic_changes`, `overlay_bounds_rewritten`, `remapped` and `deleted` counts, and `red_letter_effective_before` / `red_letter_effective_after`.
+- **`ReimportResponse` adds:** `backup_path`, `cosmetic_changes`, `remap_text_changes`, `overlay_bounds_rewritten`, `remapped` and `deleted` counts, and `red_letter_effective_before` / `red_letter_effective_after`.
 - **UI (in PR D).** `OrphanResolutionPage` is rewritten:
   - one row per orphaned sentence (old Greek vs the aligned new Greek, plus dependents) and one per orphaned range;
   - **no default choice** (today every row starts on `keep`, `OrphanResolutionPage.tsx:55-57`). The suggested target is shown, and one click picks it;
   - an explicit "accept all suggested remaps" button;
   - **Apply** enabled only when every orphan has a choice;
-  - the cosmetic-changes section.
+  - the Greek-changes section.
 
-  When a successful reimport returns `cosmetic_changes`, the status pill routes to that section.
+  When a successful reimport returns `cosmetic_changes` or `remap_text_changes`, the status pill routes to that section.
 
 **D-iv. One transaction.**
 1. **Lock.** Take the import lock: an `fcntl.flock` on `<db_path>.import.lock`, non-blocking, which replaces the in-process `asyncio.Lock` so the API and `make import` exclude each other. If it's held → `409 import_in_progress`. `POST /runs` checks the same lock.
@@ -252,7 +257,7 @@ A request in the old shape gets `422` (`extra="forbid"`).
 Any exception → `ROLLBACK`, and nothing changes. The error comes back in the `ErrorResponse` envelope with the backup path; never a raw 500.
 
 **D-v. Preconditions**, checked before staging:
-- no generation run is `running` → otherwise `409 runs_active`. This depends on C15 (stale-run recovery at startup) landing first (§8). Without it, a restart mid-run leaves a run `running` forever and blocks reimport permanently (P19).
+- no generation run is `pending` or `running` → otherwise `409 runs_active`. Runs sit in `pending` between `POST /runs` and the dispatcher's claim. This depends on C15 (stale-run recovery at startup) landing first (§8). Without it, a restart mid-run leaves a run `running` forever and blocks reimport permanently (P19).
 - the import lock is free.
 
 `force=true` without a disposition for every orphan → `422 dispositions_incomplete`. `force` no longer means "skip the orphan check".
@@ -329,7 +334,8 @@ For each state it asserts the invariant in §4A across the reader, GSV JSON, GSV
 - The **chained** overlay 7 (`mat-13-3..79`) becomes `mat-13-2..78`. The chain of range 1 (3 → 5) is untouched.
 - `red_letter_effective_before == after == 535`.
 - Rankings on both `mat-13-1` and `mat-13-2` with both remapped to `mat-13-1` → `409 remap_conflict`, and nothing is written.
-- A `.`→`;` change on a ranked sentence → no orphan. It appears in `cosmetic_changes`, in a `sentence_text_changes` row, and in GSV `provenance.greek_changes` (D4).
+- A `.`→`;` change on a ranked sentence → no orphan. It appears in `cosmetic_changes`, in a `sentence_text_changes` row of kind `cosmetic`, and in GSV `provenance.greek_changes` (D4).
+- Remap of `mat-13-2`'s ranking onto merged `mat-13-1` (a `sentence_resegmented` orphan) → a `sentence_text_changes` row of kind `remap_resegmented` on `mat-13-1`, and the GSV JSON for `mat-13-1` carries a `greek_changes` entry of that kind.
 - Ranges:
   - A range prepended to the red-letter fixture keeps overlay 3 on the Sermon on the Mount.
   - Range 1's end moved to 7:28 in the fixture → `source_range_changed`. `follow_source` makes `mat-7-37` red; `keep_overlay` doesn't (P16).
@@ -371,4 +377,4 @@ Each PR is stacked on `slice/3a-7-baseline` and goes through `/skill-pr-ship`:
 | C15 | stale-run recovery at startup: `running`/`pending` runs and items become `interrupted`, in the lifespan C adds | C |
 | D | migration 0004, alignment identity check, dispositions and new contract, bound mapping, single-transaction reimport, file lock, preconditions, `make import` through the service, `OrphanResolutionPage` rewrite; companion platform PR with the reimport eval | C, C15 |
 
-**Rollback:** each PR reverts cleanly. Migration 0004's downgrade drops `range_key` and `retired_at` via `batch_alter_table`, and drops `sentence_text_changes`. The derived fields in B need no migration. The backups written by C stay on disk.
+**Rollback:** each PR reverts cleanly. Migration 0004's downgrade drops `range_key` and `retired_at` via `batch_alter_table`, and drops `sentence_text_changes`. That downgrade rebuilds `red_letter_source_ranges`, the rebuild §4D-i avoids on upgrade, so it runs with `PRAGMA foreign_keys=OFF` and checks `PRAGMA foreign_key_check` before re-enabling them; it is a rollback-only path. The derived fields in B need no migration. The backups written by C stay on disk.
