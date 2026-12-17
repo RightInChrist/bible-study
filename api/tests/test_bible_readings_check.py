@@ -107,6 +107,18 @@ def test_validate_requires_grounds_for_listener_recipe(tmp_path: Path) -> None:
     assert any("listener recipe requires grounds" in str(p).lower() for p in problems)
 
 
+def test_validate_allows_the_repo_readme_and_workflows_only(tmp_path: Path) -> None:
+    root = tmp_path / "readings"
+    make_valid_root(root)
+    (root / "README.md").write_text("# readings\n", encoding="utf-8")
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "check.yml").write_text("on: {}\n", encoding="utf-8")
+    assert validate(root) == []
+
+    (root / "notes.txt").write_text("stray", encoding="utf-8")
+    assert any("unexpected entry" in str(p) for p in validate(root))
+
+
 def test_cli_check_prints_problems_and_exits_one(tmp_path: Path) -> None:
     root = tmp_path / "readings"
     make_valid_root(root)

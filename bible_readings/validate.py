@@ -422,7 +422,9 @@ def validate(root: Path | str) -> list[Problem]:
         return [Problem(root_path, "root directory does not exist")]
 
     for entry in sorted(root_path.iterdir()):
-        if entry.name in (".git",):
+        # The readings repo also holds its own README and workflow. Neither is
+        # read as data; check --base still refuses a PR that changes them.
+        if entry.name in (".git", ".github", "README.md"):
             continue
         if entry.name not in _ROOT_ENTRIES:
             problems.append(
