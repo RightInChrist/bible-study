@@ -76,6 +76,13 @@ Implications:
 - **Static site**: the ranking/GSV state in SQLite is the source of truth; a build step renders a static site (read-only views: parallel reader, red-letter focus, GSV) for publishing.
 - **Type discipline**: Python type hints everywhere; FastAPI routes use Pydantic `response_model` per global rules.
 
+## Evals
+
+- The suite lives in `pagehub-io/platform`, `evals/fixtures/on-demand/bible.json`. It isn't part of platform's `make eval-gate`.
+- Run it with `scripts/run-evals.sh <commit sha> <collection>`. It needs no Docker and works on a copy of the database. On hoss, wrap it in the eval-gate `flock` line from the global CLAUDE.md.
+- `bible-study-import` and `bible-study-admin-reimport-and-build` are the gate for a PR that touches the API, the importer or reimport.
+- Never run `bible-study-run` or `bible-study-run-context-window` as a gate: they start real Claude generations. The script refuses them.
+
 ## Open questions
 
 - UI shape for the ranking workflow and the red-letter-range editor — hardest UX, worth prototyping early.
