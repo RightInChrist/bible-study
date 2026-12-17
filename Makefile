@@ -12,7 +12,7 @@ install:
 	cd web && npm ci
 
 migrate:
-	$(ALEMBIC) -c api/migrations/alembic.ini upgrade head
+	PYTHONPATH=. $(ALEMBIC) -c api/migrations/alembic.ini upgrade head
 
 import: migrate
 	$(PYTHON) -m scripts.import_fixtures
