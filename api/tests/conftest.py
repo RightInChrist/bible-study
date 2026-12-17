@@ -114,6 +114,9 @@ def _apply_0001_init(db_path: Path) -> None:
     captured_0004 = _capture_revision_sql(
         "api.migrations.versions.0004_red_letter_identity"
     )
+    captured_0005 = _capture_revision_sql(
+        "api.migrations.versions.0005_readings"
+    )
 
     conn = sqlite3.connect(str(db_path))
     try:
@@ -127,11 +130,13 @@ def _apply_0001_init(db_path: Path) -> None:
             conn.execute(sql)
         for sql in captured_0004:
             conn.execute(sql)
+        for sql in captured_0005:
+            conn.execute(sql)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO alembic_version (version_num) VALUES ('0004_red_letter_identity')"
+            "INSERT INTO alembic_version (version_num) VALUES ('0005_readings')"
         )
         conn.execute("COMMIT")
     finally:
