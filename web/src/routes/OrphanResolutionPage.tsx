@@ -1,222 +1,272 @@
 /**
- * Orphan resolution page (Designer §Edge cases — Fixture version change
- * mid-work; SPEC.md §"Apply and re-import").
+ * Orphan resolution page (plan §4D-ii/iii, D4).
  *
- * Loads `details.orphan_summary` from router state (passed by the status
- * pill on a 409 `orphans_detected`) and lets the user pick a per-orphan
- * disposition. v1 ships **delete** and **keep** only — full **remap**
- * UX is a follow-up. On Apply, POSTs `/admin/reimport` with `force=true`
- * and the disposition map.
- *
- * Wrapped in `<AuthOnly>` so it's stripped from the static build.
+ * One row per orphaned sentence and range, no default choices, plain-word
+ * reasons, exact delete descriptions, and an informational Greek-changes
+ * section. The page also shows the reimport result after success.
  */
-import { useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import type {
-  OrphanCandidate,
-  OrphanDisposition,
-  OrphanOverlay,
-  OrphanRanking,
   OrphanSummary,
+  ReimportResponse,
 } from "../api/types";
-import { ApiError } from "../api/client";
 import { useReimport } from "../api/hooks";
 import { AuthOnly } from "../components/AuthOnly";
+import { GreekChangesSection } from "../components/orphan/GreekChangesSection";
+import {
+  acceptAllSuggested,
+  allOrphansChosen,
+  buildReimportRequest,
+  rangeChoicesToRechoose,
+  retainRangeChoices,
+  retainSentenceChoices,
+  sentenceChoicesToRechoose,
+  type RangeChoice,
+  type RangeChoiceMap,
+  type SentenceChoice,
+  type SentenceChoiceMap,
+} from "../components/orphan/orphanChoices";
+import {
+  describeReimportError,
+  type OrphanErrorDisplay,
+} from "../components/orphan/orphanErrors";
+import { RangeOrphanRow } from "../components/orphan/RangeOrphanRow";
+import { ReimportResultPanel } from "../components/orphan/ReimportResultPanel";
+import { hasGreekChanges } from "../components/orphan/reimportResult";
+import { SentenceOrphanRow } from "../components/orphan/SentenceOrphanRow";
+import { orphanIntroText } from "../components/orphan/orphanText";
 
 interface OrphanResolutionLocationState {
   orphanSummary?: OrphanSummary;
-}
-
-type OrphanKey = string;
-
-function candidateKey(c: OrphanCandidate): OrphanKey {
-  return `candidate:${c.candidate_id}`;
-}
-
-function rankingKey(r: OrphanRanking): OrphanKey {
-  return `ranking:${r.sentence_id_old}`;
-}
-
-function overlayKey(o: OrphanOverlay): OrphanKey {
-  return `overlay:${o.overlay_id}`;
+  reimportResult?: ReimportResponse;
+  focusSection?: string;
 }
 
 function OrphanResolutionInner() {
   const location = useLocation();
-  const navigate = useNavigate();
   const reimport = useReimport();
-  const state = (location.state ?? {}) as OrphanResolutionLocationState;
-  const summary = state.orphanSummary ?? null;
+  const locationState = (location.state ?? {}) as OrphanResolutionLocationState;
 
-  const initialDispositions = useMemo<Record<OrphanKey, OrphanDisposition>>(() => {
-    const out: Record<OrphanKey, OrphanDisposition> = {};
-    if (!summary) return out;
-    for (const c of summary.affected_candidates) out[candidateKey(c)] = "keep";
-    for (const r of summary.affected_rankings) out[rankingKey(r)] = "keep";
-    for (const o of summary.affected_overlays) out[overlayKey(o)] = "keep";
-    return out;
-  }, [summary]);
+  const [summary, setSummary] = useState<OrphanSummary | null>(
+    locationState.orphanSummary ?? null,
+  );
+  const [result, setResult] = useState<ReimportResponse | null>(
+    locationState.reimportResult ?? null,
+  );
+  const [sentenceChoices, setSentenceChoices] = useState<SentenceChoiceMap>({});
+  const [rangeChoices, setRangeChoices] = useState<RangeChoiceMap>({});
+  const [rechooseSentenceIds, setRechooseSentenceIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [rechooseRangeKeys, setRechooseRangeKeys] = useState<Set<string>>(
+    new Set(),
+  );
+  const [errorInfo, setErrorInfo] = useState<OrphanErrorDisplay | null>(null);
 
-  const [dispositions, setDispositions] =
-    useState<Record<OrphanKey, OrphanDisposition>>(initialDispositions);
-  const [errorBlock, setErrorBlock] = useState<string | null>(null);
+  useEffect(() => {
+    if (result === null) return;
+    if (locationState.focusSection !== "greek-changes" && !hasGreekChanges(result)) {
+      return;
+    }
+    const section = document.getElementById("greek-changes");
+    if (section !== null && typeof section.scrollIntoView === "function") {
+      section.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [result, locationState.focusSection]);
 
-  if (summary === null) {
+  if (summary === null && result === null) {
     return (
       <div className="orphan-page" data-testid="orphan-page-empty">
-        <h1>Orphan resolution</h1>
+        <h1>Work affected by the new Greek text</h1>
         <div className="empty-block">
-          No pending orphans. Trigger a re-import from the status pill to refresh.
+          Nothing is waiting for a choice. If a re-import would affect saved work, it shows up here.
         </div>
       </div>
     );
   }
 
-  const setDisposition = (key: OrphanKey, value: OrphanDisposition): void => {
-    setDispositions((prev) => ({ ...prev, [key]: value }));
+  const onApply = (): void => {
+    if (summary === null) return;
+    const oldSummary = summary;
+    setErrorInfo(null);
+    const request = buildReimportRequest(summary, sentenceChoices, rangeChoices);
+    reimport.mutate(request, {
+      onSuccess: (data: ReimportResponse) => {
+        setResult(data);
+        setSummary(null);
+        setSentenceChoices({});
+        setRangeChoices({});
+        setRechooseSentenceIds(new Set());
+        setRechooseRangeKeys(new Set());
+      },
+      onError: (err: Error) => {
+        const info = describeReimportError(err);
+        if (info.freshSummary !== null) {
+          const fresh = info.freshSummary;
+          const droppedSentenceIds = sentenceChoicesToRechoose(
+            sentenceChoices,
+            oldSummary,
+            fresh,
+          );
+          const droppedRangeKeys = rangeChoicesToRechoose(
+            rangeChoices,
+            oldSummary,
+            fresh,
+          );
+          setSummary(fresh);
+          setSentenceChoices(
+            retainSentenceChoices(sentenceChoices, oldSummary, fresh),
+          );
+          setRangeChoices(
+            retainRangeChoices(rangeChoices, oldSummary, fresh),
+          );
+          setRechooseSentenceIds(new Set(droppedSentenceIds));
+          setRechooseRangeKeys(new Set(droppedRangeKeys));
+          const droppedCount =
+            droppedSentenceIds.length + droppedRangeKeys.length;
+          const countMessage = `${droppedCount} ${
+            droppedCount === 1 ? "row needs" : "rows need"
+          } choosing again.`;
+          setErrorInfo({ ...info, message: `${info.message} ${countMessage}` });
+          return;
+        }
+        setErrorInfo(info);
+      },
+    });
   };
 
-  const onApply = (): void => {
-    setErrorBlock(null);
-    reimport.mutate(
-      { force: true, dispositions },
-      {
-        onSuccess: () => {
-          navigate("/chapter/1");
-        },
-        onError: (err: Error) => {
-          if (err instanceof ApiError && err.body) {
-            setErrorBlock(`${err.body.code}: ${err.body.message}`);
-            return;
-          }
-          setErrorBlock(err.message);
-        },
-      },
+  const allChosen =
+    summary === null
+      ? false
+      : allOrphansChosen(summary, sentenceChoices, rangeChoices);
+
+  const canAcceptSuggested =
+    summary !== null &&
+    summary.orphan_sentences.some(
+      (orphan) =>
+        orphan.suggested_target !== null &&
+        sentenceChoices[orphan.sentence_id_old] === undefined,
     );
-  };
 
   return (
     <div className="orphan-page" data-testid="orphan-page">
-      <h1>Orphan resolution</h1>
-      <p>
-        {summary.total} orphan(s) reference sentences that the new fixture
-        set would remove or change. Pick a disposition for each, then click
-        <strong> Apply</strong>.
-      </p>
+      <h1>Work affected by the new Greek text</h1>
 
-      {summary.affected_candidates.length > 0 ? (
-        <section data-testid="orphan-candidates">
-          <h2>Candidates ({summary.affected_candidates.length})</h2>
-          <ul className="orphan-list">
-            {summary.affected_candidates.map((c) => {
-              const key = candidateKey(c);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    <code>{c.sentence_id_old}</code> · {c.reason} · candidate
-                    #{c.candidate_id}
-                  </div>
-                  <div className="orphan-row__excerpt">
-                    {c.candidate_text_excerpt}
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      {summary.affected_rankings.length > 0 ? (
-        <section data-testid="orphan-rankings">
-          <h2>Rankings ({summary.affected_rankings.length})</h2>
-          <ul className="orphan-list">
-            {summary.affected_rankings.map((r) => {
-              const key = rankingKey(r);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    <code>{r.sentence_id_old}</code> · {r.reason} ·
-                    {r.ranked_candidate_count} ranked
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      {summary.affected_overlays.length > 0 ? (
-        <section data-testid="orphan-overlays">
-          <h2>Overlays ({summary.affected_overlays.length})</h2>
-          <ul className="orphan-list">
-            {summary.affected_overlays.map((o) => {
-              const key = overlayKey(o);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    overlay #{o.overlay_id} ·{" "}
-                    <code>{o.range_start_sentence_id_old}</code>–
-                    <code>{o.range_end_sentence_id_old}</code> · {o.reason}
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      <div className="orphan-page__actions">
-        <button
-          type="button"
-          onClick={onApply}
-          disabled={reimport.isPending}
-          data-testid="orphan-apply"
-        >
-          {reimport.isPending ? "Applying…" : "Apply and re-import"}
-        </button>
-      </div>
-
-      {errorBlock !== null ? (
+      {errorInfo !== null ? (
         <div className="error-block" role="alert" data-testid="orphan-error">
-          {errorBlock}
+          <span>{errorInfo.message}</span>
+          {errorInfo.backupPath !== null ? (
+            <div data-testid="orphan-backup-path">
+              Backup: <code>{errorInfo.backupPath}</code>
+            </div>
+          ) : null}
         </div>
       ) : null}
+
+      {result !== null ? (
+        <>
+          <ReimportResultPanel result={result} />
+          <GreekChangesSection
+            cosmeticChanges={result.cosmetic_changes ?? []}
+            remapTextChanges={result.remap_text_changes ?? []}
+          />
+        </>
+      ) : null}
+
+      {summary !== null ? (
+        <>
+          <p data-testid="orphan-intro">{orphanIntroText(summary)}</p>
+
+          <div className="orphan-page__toolbar">
+            <button
+              type="button"
+              disabled={!canAcceptSuggested}
+              onClick={() =>
+                setSentenceChoices((previous) =>
+                  acceptAllSuggested(summary, previous),
+                )
+              }
+              data-testid="orphan-accept-suggested"
+            >
+              Accept all suggested moves
+            </button>
+          </div>
+
+          {summary.orphan_sentences.length > 0 ? (
+            <section data-testid="orphan-sentences">
+              <h2>Sentences ({summary.orphan_sentences.length})</h2>
+              <ul className="orphan-list">
+                {summary.orphan_sentences.map((orphan) => (
+                  <SentenceOrphanRow
+                    key={orphan.sentence_id_old}
+                    orphan={orphan}
+                    choice={sentenceChoices[orphan.sentence_id_old]}
+                    needsRechoose={rechooseSentenceIds.has(
+                      orphan.sentence_id_old,
+                    )}
+                    onChange={(choice: SentenceChoice) => {
+                      setSentenceChoices((previous) => ({
+                        ...previous,
+                        [orphan.sentence_id_old]: choice,
+                      }));
+                      setRechooseSentenceIds((previous) => {
+                        const next = new Set(previous);
+                        next.delete(orphan.sentence_id_old);
+                        return next;
+                      });
+                    }}
+                  />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {summary.orphan_ranges.length > 0 ? (
+            <section data-testid="orphan-ranges">
+              <h2>Ranges ({summary.orphan_ranges.length})</h2>
+              <ul className="orphan-list">
+                {summary.orphan_ranges.map((orphan) => (
+                  <RangeOrphanRow
+                    key={orphan.range_key}
+                    orphan={orphan}
+                    choice={rangeChoices[orphan.range_key]}
+                    needsRechoose={rechooseRangeKeys.has(orphan.range_key)}
+                    onChange={(choice: RangeChoice) => {
+                      setRangeChoices((previous) => ({
+                        ...previous,
+                        [orphan.range_key]: choice,
+                      }));
+                      setRechooseRangeKeys((previous) => {
+                        const next = new Set(previous);
+                        next.delete(orphan.range_key);
+                        return next;
+                      });
+                    }}
+                  />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <GreekChangesSection
+            cosmeticChanges={summary.cosmetic_changes}
+          />
+
+          <div className="orphan-page__actions">
+            <button
+              type="button"
+              onClick={onApply}
+              disabled={reimport.isPending || !allChosen}
+              data-testid="orphan-apply"
+            >
+              {reimport.isPending ? "Applying…" : "Apply and re-import"}
+            </button>
+          </div>
+        </>
+      ) : null}
     </div>
-  );
-}
-
-interface DispositionSelectProps {
-  value: OrphanDisposition;
-  onChange: (next: OrphanDisposition) => void;
-  testId: string;
-}
-
-function DispositionSelect({ value, onChange, testId }: DispositionSelectProps) {
-  return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value as OrphanDisposition)}
-      data-testid={testId}
-    >
-      <option value="keep">keep</option>
-      <option value="delete">delete</option>
-    </select>
   );
 }
 

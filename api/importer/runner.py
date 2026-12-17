@@ -19,12 +19,17 @@ from pathlib import Path
 
 from api.claude.prompts import body_sha256, load_prompt
 from api.db.connection import open_connection
+from api.importer.errors import FixtureImportError, ImportError_
 from api.importer.manifest import (
     Manifest,
     find_file,
     load_manifest,
     manifest_disk_hash,
     verify_manifest_files,
+)
+from api.importer.red_letter import (
+    RedLetterRangeEntry,
+    parse_red_letter_fixture_ranges,
 )
 from api.importer.segmenter import (
     SegmentedSentence,
@@ -36,30 +41,6 @@ from api.logging import get_logger
 
 
 _logger = get_logger("bible_study.importer")
-
-
-@dataclass(frozen=True)
-class ImportError_:
-    """Structured importer error.
-
-    Named ``ImportError_`` (trailing underscore) to avoid clashing with the
-    Python builtin ``ImportError``; callers raise via :class:`FixtureImportError`
-    below if a structured exception is needed.
-    """
-
-    code: str
-    message: str
-    details: dict[str, object] | None = None
-
-
-class FixtureImportError(Exception):
-    """Raised when the importer aborts (hash mismatch, missing file, …)."""
-
-    def __init__(self, code: str, message: str, details: dict[str, object] | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -186,52 +167,87 @@ def _build_red_letter_source_rows(
     sentence_index: dict[tuple[int, int], list[tuple[str, int]]],
     imported_at: str,
 ) -> list[tuple[object, ...]]:
-    """Convert the red-letter-range fixture (verse-range form) into source-range rows.
-
-    ``sentence_index`` maps ``(chapter, verse) -> [(sentence_id, word_count), ...]``,
-    which lets us pick the first sentence intersecting the start verse and the
-    last sentence intersecting the end verse. Word offsets default to 1 (start)
-    and the sentence's word_count (end) — i.e. whole sentences. Mid-sentence
-    word offsets are not yet authored in this stub fixture.
-    """
-    payload = json.loads(content)
-    rows: list[tuple[object, ...]] = []
-    for entry in payload.get("ranges", []):
-        start_chapter = int(entry["start_chapter"])
-        start_verse = int(entry["start_verse"])
-        end_chapter = int(entry["end_chapter"])
-        end_verse = int(entry["end_verse"])
-        origin = entry.get("origin", "manual")
-        note = entry.get("note")
-        # Pick the first sentence whose start verse covers (start_chapter, start_verse).
-        start_sids = sentence_index.get((start_chapter, start_verse))
-        end_sids = sentence_index.get((end_chapter, end_verse))
-        if not start_sids:
-            raise FixtureImportError(
-                code="red_letter_anchor_missing",
-                message=f"red-letter range start {start_chapter}:{start_verse} has no sentence",
-                details={"entry": entry},
-            )
-        if not end_sids:
-            raise FixtureImportError(
-                code="red_letter_anchor_missing",
-                message=f"red-letter range end {end_chapter}:{end_verse} has no sentence",
-                details={"entry": entry},
-            )
-        start_sid, _ = start_sids[0]
-        end_sid, end_word_count = end_sids[-1]
-        rows.append(
-            (
-                start_sid,
-                1,
-                end_sid,
-                end_word_count,
-                origin,
-                note,
-                imported_at,
-            )
+    """Convert the keyed red-letter-range fixture into source-range rows."""
+    entries: list[RedLetterRangeEntry] = parse_red_letter_fixture_ranges(
+        content, sentence_index
+    )
+    return [
+        (
+            entry.start_sentence_id,
+            entry.start_word_offset,
+            entry.end_sentence_id,
+            entry.end_word_offset,
+            entry.origin,
+            entry.note,
+            imported_at,
+            entry.key,
         )
-    return rows
+        for entry in entries
+    ]
+
+
+def _sync_red_letter_source_ranges(
+    conn: sqlite3.Connection,
+    red_letter_rows: list[tuple[object, ...]],
+) -> None:
+    """UPSERT ranges by range_key, keeping source_range_id stable.
+
+    A key missing from the fixture deletes its row only when no overlay chain
+    references it. A range with a chain is never deleted: if it was already
+    retired by a reject disposition, leave it; otherwise refuse.
+    """
+    fixture_keys = {str(row[7]) for row in red_letter_rows}
+    for row in red_letter_rows:
+        conn.execute(
+            """
+            INSERT INTO red_letter_source_ranges (
+                start_sentence_id, start_word_offset, end_sentence_id,
+                end_word_offset, origin, note, imported_at, range_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(range_key) DO UPDATE SET
+                start_sentence_id = excluded.start_sentence_id,
+                start_word_offset = excluded.start_word_offset,
+                end_sentence_id = excluded.end_sentence_id,
+                end_word_offset = excluded.end_word_offset,
+                origin = excluded.origin,
+                note = excluded.note,
+                imported_at = excluded.imported_at,
+                retired_at = NULL
+            """,
+            row,
+        )
+    existing = conn.execute(
+        "SELECT source_range_id, range_key, retired_at "
+        "FROM red_letter_source_ranges"
+    ).fetchall()
+    for existing_row in existing:
+        range_key = existing_row["range_key"]
+        if range_key is not None and str(range_key) in fixture_keys:
+            continue
+        source_range_id = int(existing_row["source_range_id"])
+        chain = conn.execute(
+            "SELECT 1 FROM red_letter_overlays WHERE source_range_id = ? LIMIT 1",
+            (source_range_id,),
+        ).fetchone()
+        if chain is not None:
+            if existing_row["retired_at"] is not None:
+                continue
+            raise FixtureImportError(
+                code="source_range_removed_with_chain",
+                message=(
+                    f"red-letter source range {source_range_id} "
+                    f"({range_key!r}) is gone from the fixture but has an "
+                    "overlay chain"
+                ),
+                details={
+                    "source_range_id": source_range_id,
+                    "range_key": range_key,
+                },
+            )
+        conn.execute(
+            "DELETE FROM red_letter_source_ranges WHERE source_range_id = ?",
+            (source_range_id,),
+        )
 
 
 def _execute_many(conn: sqlite3.Connection, sql: str, rows: list[tuple[object, ...]]) -> None:
@@ -275,13 +291,18 @@ def _build_sentences(
 def import_fixtures(
     project_root: Path,
     *,
+    conn: sqlite3.Connection | None = None,
     db_path: Path | None = None,
 ) -> ImportResult:
     """Run the full import. Atomic-or-nothing — on any error, rolls back.
 
-    The transaction is ``BEGIN IMMEDIATE`` so concurrent writers
-    serialize cleanly under WAL (Reliability §OCC).
+    When ``conn`` is supplied the caller owns the transaction: this function
+    runs inside its open transaction and never begins, commits or rolls back.
+    Called raw (no ``conn``), it opens its own connection and transaction and
+    refuses with ``dependent_work_present`` on a DB that has dependent work.
     """
+    if conn is not None and db_path is not None:
+        raise ValueError("pass conn or db_path, not both")
     started = time.monotonic()
     manifest_path = project_root / "fixtures" / "manifest.json"
     manifest = load_manifest(manifest_path)
@@ -348,8 +369,6 @@ def import_fixtures(
         red_letters_text, sentence_index, imported_at
     )
 
-    # Style prompts: read each fixture file, parse the front-matter, and
-    # build the row tuples. The manifest already validated the SHA-256.
     prompt_rows: list[tuple[object, ...]] = []
     for prompt_entry in manifest.prompts:
         prompt_path = project_root / prompt_entry.path
@@ -372,44 +391,28 @@ def import_fixtures(
             )
         )
 
-    conn = open_connection(db_path)
+    owns_connection = conn is None
+    if conn is None:
+        conn = open_connection(db_path)
+    if owns_connection:
+        from api.db.backup import has_dependent_work
+
+        if has_dependent_work(conn):
+            conn.close()
+            raise FixtureImportError(
+                code="dependent_work_present",
+                message=(
+                    "database has dependent work; run the reimport service so "
+                    "dispositions and backups are handled"
+                ),
+            )
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        # Defer FK checks until COMMIT. Without this the
-        # ``DELETE FROM sentences`` step fails immediately if any overlay
-        # row (claude_candidates, rankings, red_letter_overlays) currently
-        # references a sentence — even though we re-INSERT the same
-        # sentence_ids in the same transaction. Deferring lets the txn
-        # reach a self-consistent state before SQLite checks; orphans (a
-        # referenced sentence that the new fixtures *don't* re-INSERT)
-        # surface at COMMIT, which is what the orphan pre-flight is for.
-        # Reset to default at end of txn.
-        conn.execute("PRAGMA defer_foreign_keys = ON")
+        if owns_connection:
+            conn.execute("BEGIN IMMEDIATE")
         try:
-            # Truncate fixture-derived tables in child-first order; overlay
-            # tables are NOT touched (Hard decision #7).
-            #
-            # ``style_prompts`` is the **only** source-derived table that
-            # uses UPSERT-on-PK rather than TRUNCATE+INSERT. The Data
-            # rationale for TRUNCATE+INSERT (re-segmentation can change
-            # which PKs exist; UPSERT-on-PK would leave stale rows) does
-            # not apply to prompts — the PK ``prompt_version`` is the
-            # contract, the body and SHA-256 evolve. A DELETE+INSERT path
-            # (or ``INSERT OR REPLACE``, which does DELETE+INSERT under the
-            # hood) fails with ``FOREIGN KEY constraint failed`` whenever
-            # any ``claude_candidates`` row references the prompt — that's
-            # the bug logged in TODO.md and reproduced by
-            # ``test_reimport_after_prompt_body_change_succeeds``. Pure
-            # UPSERT updates the row in place so the FK never dangles.
-            #
-            # Stale prompt rows whose version is missing from the new
-            # manifest AND not referenced by any candidate are deleted so
-            # an honest re-import doesn't accumulate dead metadata. Rows
-            # still referenced by a candidate are preserved untouched
-            # (they reflect the body the candidate was generated against).
+            conn.execute("PRAGMA defer_foreign_keys = ON")
             for table in (
                 "words",
-                "red_letter_source_ranges",
                 "bib_interlinear_words",
                 "english_verses",
                 "byzantine_verses",
@@ -477,20 +480,7 @@ def import_fixtures(
                 """,
                 bib_rows,
             )
-            _execute_many(
-                conn,
-                """
-                INSERT INTO red_letter_source_ranges (
-                    start_sentence_id, start_word_offset, end_sentence_id,
-                    end_word_offset, origin, note, imported_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                red_letter_rows,
-            )
-            # Style prompts: pure UPSERT-on-PK. Updates the row in place
-            # so an FK from ``claude_candidates.style_prompt_version``
-            # never dangles — that's the load-bearing difference from
-            # ``INSERT OR REPLACE``, which DELETE+INSERTs and trips the FK.
+            _sync_red_letter_source_ranges(conn, red_letter_rows)
             for prompt_row in prompt_rows:
                 conn.execute(
                     """
@@ -534,9 +524,11 @@ def import_fixtures(
                     len(red_letter_rows),
                 ),
             )
-            conn.execute("COMMIT")
+            if owns_connection:
+                conn.execute("COMMIT")
         except Exception as exc:
-            conn.execute("ROLLBACK")
+            if owns_connection:
+                conn.execute("ROLLBACK")
             error_code = (
                 exc.code if isinstance(exc, FixtureImportError) else "internal"
             )
@@ -550,7 +542,8 @@ def import_fixtures(
             )
             raise
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
     took_ms = int((time.monotonic() - started) * 1000)
     _logger.info(

@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from api.claude.sources_seen import sources_seen_from_json
@@ -46,6 +48,7 @@ from api.gsv.schemas import (
     GsvClaudeProvenance,
     GsvCoverage,
     GsvCoverageResponse,
+    GsvGreekChange,
     GsvPerChapterCoverage,
     GsvProvenance,
     GsvSentence,
@@ -53,10 +56,132 @@ from api.gsv.schemas import (
     GsvTieProvenance,
     GsvTranslationProvenance,
     GsvUnrankedProvenance,
+    SentenceTextChangeKind,
     SingleWinner,
     TranslationWinner,
 )
 from api.red_letter.effective import effective_red_letter_set
+
+
+
+
+@dataclass(frozen=True)
+class _GreekChangeRow:
+    kind: SentenceTextChangeKind
+    old_text: str
+    new_text: str
+    recorded_at: str
+
+
+def _load_greek_changes(
+    conn: sqlite3.Connection, chapter: int
+) -> dict[str, list[_GreekChangeRow]]:
+    """Fetch every recorded Greek change for a chapter in one query."""
+    rows = conn.execute(
+        """
+        SELECT stc.sentence_id, stc.kind, stc.old_text, stc.new_text,
+               stc.recorded_at
+        FROM sentence_text_changes stc
+        JOIN sentences s ON s.sentence_id = stc.sentence_id
+        WHERE s.chapter = ?
+        ORDER BY stc.change_id ASC
+        """,
+        (chapter,),
+    ).fetchall()
+    by_sentence: dict[str, list[_GreekChangeRow]] = {}
+    for row in rows:
+        by_sentence.setdefault(str(row["sentence_id"]), []).append(
+            _GreekChangeRow(
+                kind=row["kind"],
+                old_text=str(row["old_text"]),
+                new_text=str(row["new_text"]),
+                recorded_at=str(row["recorded_at"]),
+            )
+        )
+    return by_sentence
+
+
+def _load_candidate_snapshot_times(
+    conn: sqlite3.Connection, chapter: int
+) -> dict[int, str]:
+    rows = conn.execute(
+        """
+        SELECT cc.candidate_id, ss.created_at AS snapshot_created_at
+        FROM claude_candidates cc
+        JOIN source_snapshots ss
+          ON ss.snapshot_hash = cc.source_snapshot_hash
+        WHERE cc.sentence_id IN (
+            SELECT sentence_id FROM sentences WHERE chapter = ?
+        )
+        """,
+        (chapter,),
+    ).fetchall()
+    return {
+        int(row["candidate_id"]): str(row["snapshot_created_at"])
+        for row in rows
+    }
+
+
+def _parse_timestamp(value: str) -> datetime | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _snapshot_predates_change(snapshot_at: str, recorded_at: str) -> bool:
+    snapshot_time = _parse_timestamp(snapshot_at)
+    change_time = _parse_timestamp(recorded_at)
+    if snapshot_time is None or change_time is None:
+        return False
+    return snapshot_time < change_time
+
+
+def _winner_snapshot_time(
+    provenance: GsvProvenance, snapshot_times: dict[int, str]
+) -> str | None:
+    if isinstance(provenance, GsvClaudeProvenance):
+        return snapshot_times.get(provenance.candidate_id)
+    if isinstance(provenance, GsvTieBrokenProvenance):
+        winner = provenance.winner
+        if isinstance(winner, ClaudeWinner):
+            return snapshot_times.get(winner.candidate_id)
+    return None
+
+
+def _attach_greek_changes(
+    provenance: GsvProvenance,
+    rows: list[_GreekChangeRow],
+    snapshot_times: dict[int, str],
+) -> GsvProvenance:
+    if not rows:
+        return provenance
+    snapshot_at = _winner_snapshot_time(provenance, snapshot_times)
+    changes: list[GsvGreekChange] = []
+    for row in rows:
+        warning = (
+            row.kind != "cosmetic"
+            and snapshot_at is not None
+            and _snapshot_predates_change(snapshot_at, row.recorded_at)
+        )
+        changes.append(
+            GsvGreekChange(
+                kind=row.kind,
+                old_text=row.old_text,
+                new_text=row.new_text,
+                recorded_at=row.recorded_at,
+                warning=warning,
+            )
+        )
+    return provenance.model_copy(update={"greek_changes": changes})
 
 
 def _verse_range_label(
@@ -384,6 +509,8 @@ def compile_chapter_gsv(
     ).fetchall()
 
     red_letter_ids = effective_red_letter_set(conn)
+    greek_changes_by_sentence = _load_greek_changes(conn, chapter)
+    snapshot_times = _load_candidate_snapshot_times(conn, chapter)
 
     sentences: list[GsvSentence] = []
     ranked_red_letter = 0
@@ -409,6 +536,11 @@ def compile_chapter_gsv(
             end_chapter=row["end_chapter"],
             end_verse=row["end_verse"],
             sblgnt_text=row["text_sblgnt"],
+        )
+        provenance = _attach_greek_changes(
+            provenance,
+            greek_changes_by_sentence.get(sentence_id, []),
+            snapshot_times,
         )
         if is_red_letter and counts_as_ranked:
             ranked_red_letter += 1
@@ -678,19 +810,36 @@ def _sources_seen_note(sources_seen: list[str]) -> str:
     return f"sources seen: {', '.join(sources_seen) if sources_seen else 'none'}"
 
 
+def _greek_changes_note(changes: list[GsvGreekChange]) -> str:
+    parts: list[str] = []
+    for change in changes:
+        if change.warning:
+            prefix = (
+                "Warning: the winning translation was made against "
+                "different Greek"
+            )
+        else:
+            prefix = "Greek change note"
+        parts.append(
+            f"{prefix} ({change.kind}, recorded {change.recorded_at}): "
+            f"{change.old_text} -> {change.new_text}"
+        )
+    return "; ".join(parts)
+
+
 def _provenance_footnote(provenance: GsvProvenance) -> str:
     kind = provenance.kind  # type: ignore[attr-defined]
     if kind == "translation":
-        return f"{provenance.name} / {provenance.verse_range}"  # type: ignore[attr-defined]
-    if kind == "claude":
-        return (
+        base = f"{provenance.name} / {provenance.verse_range}"  # type: ignore[attr-defined]
+    elif kind == "claude":
+        base = (
             f"claude / {provenance.model} / "  # type: ignore[attr-defined]
             f"{provenance.style_prompt_version} / "  # type: ignore[attr-defined]
             f"{provenance.source_set_id} "  # type: ignore[attr-defined]
             f"[{_sources_seen_note(provenance.sources_seen)}] / "  # type: ignore[attr-defined]
             f"{provenance.generated_at}"  # type: ignore[attr-defined]
         )
-    if kind == "tie-broken":
+    elif kind == "tie-broken":
         winner = provenance.winner  # type: ignore[attr-defined]
         if isinstance(winner, TranslationWinner):
             inner = f"{winner.name} / {winner.verse_range}"
@@ -701,10 +850,10 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
                 f"[{_sources_seen_note(winner.sources_seen)}] / "
                 f"{winner.generated_at}"
             )
-        return (
+        base = (
             f"tie-broken (resolved {provenance.resolved_at}) winner: {inner}"  # type: ignore[attr-defined]
         )
-    if kind == "tie":
+    elif kind == "tie":
         names = []
         for entry in provenance.entries:  # type: ignore[attr-defined]
             if isinstance(entry, TranslationWinner):
@@ -714,5 +863,10 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
                     f"claude#{entry.candidate_id} "
                     f"[{_sources_seen_note(entry.sources_seen)}]"
                 )
-        return f"unresolved tie among: {', '.join(names)}"
-    return "unranked (no ranking saved yet)"
+        base = f"unresolved tie among: {', '.join(names)}"
+    else:
+        base = "unranked (no ranking saved yet)"
+    changes = getattr(provenance, "greek_changes", [])
+    if changes:
+        return f"{base} — {_greek_changes_note(changes)}"
+    return base

@@ -111,6 +111,9 @@ def _apply_0001_init(db_path: Path) -> None:
     captured_0003 = _capture_revision_sql(
         "api.migrations.versions.0003_chapter_summaries"
     )
+    captured_0004 = _capture_revision_sql(
+        "api.migrations.versions.0004_red_letter_identity"
+    )
 
     conn = sqlite3.connect(str(db_path))
     try:
@@ -122,11 +125,13 @@ def _apply_0001_init(db_path: Path) -> None:
             conn.execute(sql)
         for sql in captured_0003:
             conn.execute(sql)
+        for sql in captured_0004:
+            conn.execute(sql)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO alembic_version (version_num) VALUES ('0003_chapter_summaries')"
+            "INSERT INTO alembic_version (version_num) VALUES ('0004_red_letter_identity')"
         )
         conn.execute("COMMIT")
     finally:
@@ -144,6 +149,25 @@ def migrated_db(configured_settings: None, db_path: Path) -> Path:
 def imported_db(migrated_db: Path, project_root: Path) -> Path:
     import_fixtures(project_root=project_root, db_path=migrated_db)
     return migrated_db
+
+
+@pytest.fixture
+def p12_project_root(project_root: Path, tmp_path: Path) -> Path:
+    """A separate fixtures copy with Matthew 13:1-2 merged into one sentence."""
+    from api.tests.support import merge_matthew_13_1_2
+
+    destination = tmp_path / "p12_repo"
+    shutil.copytree(project_root, destination)
+    return merge_matthew_13_1_2(destination)
+
+
+@pytest.fixture
+def p12_imported_db(imported_db: Path, project_root: Path) -> Path:
+    """An old-fixture DB plus the P12 (13:1-2 merged) fixture tree on disk."""
+    from api.tests.support import merge_matthew_13_1_2
+
+    merge_matthew_13_1_2(project_root)
+    return imported_db
 
 
 @pytest.fixture

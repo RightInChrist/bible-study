@@ -864,3 +864,140 @@ button:disabled {
   padding: 0;
   font-size: 0.85rem;
 }
+
+.orphan-page__toolbar {
+  margin: 0.75rem 0;
+}
+
+.orphan-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.orphan-row {
+  border: 1px solid var(--row-border);
+  border-radius: 6px;
+  padding: 0.75rem;
+  background: var(--highlight-bg);
+}
+
+.orphan-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin-bottom: 0.4rem;
+}
+
+.orphan-row__reason {
+  color: var(--muted-fg);
+}
+
+.orphan-row__ids,
+.orphan-row__bounds {
+  font-size: 0.85rem;
+  color: var(--muted-fg);
+  margin-bottom: 0.4rem;
+}
+
+.orphan-row__greek {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.orphan-row__label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted-fg);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.orphan-row__dependents,
+.orphan-row__suggested,
+.orphan-row__typed,
+.orphan-row__field {
+  font-size: 0.9rem;
+  margin: 0.35rem 0;
+}
+
+.orphan-row__choice-status {
+  font-weight: 600;
+  margin: 0.4rem 0;
+}
+
+.orphan-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.orphan-row__delete-button {
+  background: transparent;
+  border: 1px solid var(--row-border);
+  color: var(--muted-fg);
+  font-size: 0.85rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+}
+
+.orphan-row__delete-button:hover:not(:disabled) {
+  color: var(--fg);
+}
+
+.orphan-row__rechoose {
+  margin: 0.35rem 0;
+  padding: 0.3rem 0.5rem;
+  border-left: 3px solid var(--rule-red);
+  background: var(--muted-bg);
+  font-size: 0.9rem;
+}
+
+.orphan-row__more {
+  margin: 0.35rem 0;
+  font-size: 0.9rem;
+}
+
+.orphan-row__more summary {
+  cursor: pointer;
+  color: var(--link);
+}
+
+.orphan-row__delete-detail {
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--rule-red);
+  background: var(--muted-bg);
+}
+
+.orphan-row__hint {
+  flex-basis: 100%;
+  margin: 0.2rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted-fg);
+}
+
+.reimport-result {
+  border: 1px solid var(--row-border);
+  border-radius: 6px;
+  padding: 0.75rem;
+  margin: 0.75rem 0;
+  background: var(--highlight-bg);
+}
+
+.reimport-result--compact {
+  font-size: 0.8rem;
+  padding: 0.4rem 0.6rem;
+}
+
+.reimport-result__counts {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}

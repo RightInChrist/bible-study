@@ -11,7 +11,8 @@ from api.admin.schemas import (
     ReimportRequest,
     ReimportResponse,
 )
-from api.admin.service import run_build_static, run_reimport
+from api.admin.reimport import run_reimport
+from api.admin.service import run_build_static
 from api.deps import db_connection
 from api.importer.manifest import manifest_disk_hash
 from api.settings import get_commit_hash, get_settings
@@ -71,7 +72,9 @@ async def reimport_route(body: ReimportRequest) -> ReimportResponse:
         project_root=settings.project_root,
         db_path=settings.database_path_absolute,
         force=body.force,
-        dispositions=body.dispositions,
+        orphan_fingerprint=body.orphan_fingerprint,
+        sentence_dispositions=body.sentence_dispositions,
+        range_dispositions=body.range_dispositions,
     )
 
 

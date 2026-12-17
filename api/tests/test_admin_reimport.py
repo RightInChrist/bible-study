@@ -20,7 +20,7 @@ from typing import Any, Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from api.admin import service as admin_service
+from api.admin import reimport as reimport_module
 from api.settings import get_commit_hash
 
 
@@ -119,7 +119,7 @@ def test_reimport_concurrent_returns_409_import_in_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two simultaneous POSTs — one wins, one returns 409."""
-    real_reimport = admin_service._reimport_sync
+    real_reimport = reimport_module._reimport_sync
     started = threading.Event()
     release = threading.Event()
 
@@ -128,7 +128,7 @@ def test_reimport_concurrent_returns_409_import_in_progress(
         release.wait(timeout=5)
         return real_reimport(*args, **kwargs)
 
-    monkeypatch.setattr(admin_service, "_reimport_sync", slow_reimport)
+    monkeypatch.setattr(reimport_module, "_reimport_sync", slow_reimport)
 
     statuses: list[int] = []
 
@@ -234,7 +234,12 @@ def test_reimport_detects_orphan_candidates_when_sentence_text_changes(
     assert body["code"] == "orphans_detected"
     summary = body["details"]["orphan_summary"]
     assert summary["total"] >= 1
-    candidate_ids = [c["candidate_id"] for c in summary["affected_candidates"]]
+    orphan = next(
+        o for o in summary["orphan_sentences"] if o["sentence_id_old"] == sid
+    )
+    candidate_ids = [
+        c["candidate_id"] for c in orphan["dependents"]["candidates"]
+    ]
     assert 8001 in candidate_ids
 
 
@@ -278,14 +283,20 @@ def test_reimport_with_force_and_delete_disposition_removes_orphans(
         encoding="utf-8",
     )
 
-    # Force=True with disposition=delete for the orphan. The candidate
-    # row + ranking entries referencing it are dropped before the
-    # importer runs.
+    # Preview the orphan, then apply the new contract's delete disposition.
+    preview = admin_client.post(
+        "/api/v1/admin/reimport",
+        json={"force": False},
+        headers=writable_headers,
+    )
+    assert preview.status_code == 409, preview.text
+    summary = preview.json()["details"]["orphan_summary"]
     response = admin_client.post(
         "/api/v1/admin/reimport",
         json={
             "force": True,
-            "dispositions": {"candidate:8002": "delete"},
+            "orphan_fingerprint": summary["fingerprint"],
+            "sentence_dispositions": {sid: {"action": "delete"}},
         },
         headers=writable_headers,
     )

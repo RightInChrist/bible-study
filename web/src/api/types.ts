@@ -382,10 +382,19 @@ export interface ClaudeWinner {
 
 export type SingleWinner = TranslationWinner | ClaudeWinner;
 
+export interface GsvGreekChange {
+  kind: SentenceTextChangeKind;
+  old_text: string;
+  new_text: string;
+  recorded_at: string;
+  warning: boolean;
+}
+
 export interface GsvTranslationProvenance {
   kind: "translation";
   name: RankingTranslationName;
   verse_range: string;
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvClaudeProvenance {
@@ -396,11 +405,13 @@ export interface GsvClaudeProvenance {
   model: string;
   generated_at: string;
   sources_seen: string[];
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvTieProvenance {
   kind: "tie";
   entries: SingleWinner[];
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvTieBrokenProvenance {
@@ -408,10 +419,12 @@ export interface GsvTieBrokenProvenance {
   winner: SingleWinner;
   tied_against: SingleWinner[];
   resolved_at: string;
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvUnrankedProvenance {
   kind: "unranked";
+  greek_changes: GsvGreekChange[];
 }
 
 export type GsvProvenance =
@@ -467,63 +480,135 @@ export type GsvFormat = "json" | "text" | "markdown";
 // Admin (Slice 6) — mirrors api/admin/schemas.py
 // ---------------------------------------------------------------------------
 
-export type OrphanReason =
+export type SentenceOrphanReason =
   | "sentence_id_remapped"
   | "sentence_text_changed"
+  | "sentence_resegmented"
   | "sentence_removed";
 
-export type OrphanDisposition = "delete" | "keep" | "remap";
+export type RangeOrphanReason =
+  | "source_range_removed"
+  | "source_range_changed";
 
-export interface OrphanCandidate {
+export type SentenceTextChangeKind =
+  | "cosmetic"
+  | "remap_text_changed"
+  | "remap_resegmented";
+
+export interface RangeBounds {
+  start_sentence_id: string;
+  start_word_offset: number;
+  end_sentence_id: string;
+  end_word_offset: number;
+}
+
+export interface DependentCandidate {
   candidate_id: number;
-  sentence_id_old: string;
-  sentence_id_new: string | null;
-  reason: OrphanReason;
   style_prompt_version: string;
   source_set_id: SourceSetId;
   model: string;
   generated_at: string;
-  candidate_text_excerpt: string;
-  old_sentence_text_excerpt: string;
-  new_sentence_text_excerpt: string | null;
-  suggested_remap_sentence_id: string | null;
+  excerpt: string;
 }
 
-export interface OrphanRanking {
-  sentence_id_old: string;
-  sentence_id_new: string | null;
-  reason: OrphanReason;
-  ranked_candidate_count: number;
-  has_notes: boolean;
+export interface DependentRanking {
+  status: string;
+  entry_count: number;
   has_tie_break: boolean;
-  version: number;
-  suggested_remap_sentence_id: string | null;
 }
 
-export interface OrphanOverlay {
-  overlay_id: number;
-  range_start_sentence_id_old: string;
-  range_end_sentence_id_old: string;
-  reason: OrphanReason;
-  origin: "berean" | "manual";
-  rejected: boolean;
-  suggested_remap_start_sentence_id: string | null;
-  suggested_remap_end_sentence_id: string | null;
+export interface SentenceDependents {
+  candidates: DependentCandidate[];
+  ranking: DependentRanking | null;
+  tie_break_count: number;
+  hidden_combo_count: number;
+  run_item_count: number;
+  snapshot_count: number;
+}
+
+export interface OrphanSentence {
+  sentence_id_old: string;
+  reason: SentenceOrphanReason;
+  aligned_old: string[];
+  aligned_new: string[];
+  old_text: string;
+  new_texts: string[];
+  suggested_target: string | null;
+  alternatives: string[];
+  dependents: SentenceDependents;
+}
+
+export interface OrphanRange {
+  range_key: string;
+  reason: RangeOrphanReason;
+  old_bounds: RangeBounds;
+  new_bounds: RangeBounds | null;
+  head_overlay_id: number | null;
+  head_rejected: boolean;
+}
+
+export interface CosmeticChange {
+  sentence_id: string;
+  sentence_id_old: string;
+  old_text: string;
+  new_text: string;
+  kind: "cosmetic";
+}
+
+export interface RemapTextChange {
+  sentence_id: string;
+  sentence_id_old: string;
+  kind: "remap_text_changed" | "remap_resegmented";
+  old_text: string;
+  new_text: string;
+}
+
+export interface BoundsRewrite {
+  row_kind: "overlay" | "source_range";
+  overlay_id: number | null;
+  source_range_id: number | null;
+  range_key: string | null;
+  old_bounds: RangeBounds;
+  new_bounds: RangeBounds;
+}
+
+export interface RangeChange {
+  range_key: string;
+  reason: RangeOrphanReason;
+  old_bounds: RangeBounds;
+  new_bounds: RangeBounds | null;
+  head_overlay_id: number | null;
+  head_rejected: boolean;
 }
 
 export interface OrphanSummary {
-  affected_candidates: OrphanCandidate[];
-  affected_rankings: OrphanRanking[];
-  affected_overlays: OrphanOverlay[];
+  orphan_sentences: OrphanSentence[];
+  orphan_ranges: OrphanRange[];
+  cosmetic_changes: CosmeticChange[];
+  overlay_bounds_rewritten: BoundsRewrite[];
+  fingerprint: string;
   total: number;
+}
+
+export interface SentenceDisposition {
+  action: "remap" | "delete";
+  to?: string | null;
+}
+
+export interface RangeDisposition {
+  action: "reject" | "reattach" | "follow_source" | "keep_overlay";
+  to_range_key?: string | null;
 }
 
 export interface ReimportRequest {
   force: boolean;
-  dispositions?: Record<string, OrphanDisposition> | null;
+  orphan_fingerprint?: string | null;
+  sentence_dispositions?: Record<string, SentenceDisposition>;
+  range_dispositions?: Record<string, RangeDisposition>;
 }
 
 export interface ReimportResponse {
+  backup_path: string | null;
   fixture_version: string;
   files_imported: number;
   sentences_built: number;
@@ -534,6 +619,14 @@ export interface ReimportResponse {
   red_letter_source_ranges: number;
   style_prompts: number;
   elapsed_ms: number;
+  cosmetic_changes: CosmeticChange[];
+  remap_text_changes: RemapTextChange[];
+  overlay_bounds_rewritten: BoundsRewrite[];
+  range_changes: RangeChange[];
+  remapped: number;
+  deleted: number;
+  red_letter_effective_before: number;
+  red_letter_effective_after: number;
 }
 
 export interface BuildStaticRequest {
