@@ -5,6 +5,9 @@
 import { ApiError } from "../../api/client";
 import type { OrphanSummary } from "../../api/types";
 
+export const REIMPORT_NO_ANSWER_MESSAGE =
+  "No answer came back, so the re-import may or may not have finished. Reload the page and check the status pill before trying again.";
+
 export interface OrphanErrorDisplay {
   message: string;
   backupPath: string | null;
@@ -74,7 +77,7 @@ function describeRemapConflict(details: Record<string, unknown> | null): string 
     described.length > 0
       ? described.join("; ")
       : "the server reported colliding targets";
-  return `Nothing was changed. These remaps would put work on the same sentence: ${pairs}. Delete one side and try again.`;
+  return `Nothing was changed. These moves would put work on the same sentence: ${pairs}. Delete one side and try again.`;
 }
 
 function describeRunsActive(details: Record<string, unknown> | null): string {
@@ -86,9 +89,8 @@ function describeRunsActive(details: Record<string, unknown> | null): string {
 
 export function describeReimportError(err: unknown): OrphanErrorDisplay {
   if (!(err instanceof ApiError) || err.body === null) {
-    const text = err instanceof Error ? err.message : "The re-import failed.";
     return {
-      message: `Nothing was changed. ${text}`,
+      message: REIMPORT_NO_ANSWER_MESSAGE,
       backupPath: null,
       freshSummary: null,
     };

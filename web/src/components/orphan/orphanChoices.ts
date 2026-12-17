@@ -4,6 +4,8 @@
  * only untouched sentences that have a suggestion.
  */
 import type {
+  OrphanRange,
+  OrphanSentence,
   OrphanSummary,
   RangeDisposition,
   ReimportRequest,
@@ -70,16 +72,153 @@ export function acceptAllSuggested(
   return next;
 }
 
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    return a.every((item, index) => deepEqual(item, b[index]));
+  }
+  if (
+    typeof a === "object" &&
+    a !== null &&
+    typeof b === "object" &&
+    b !== null
+  ) {
+    const aRecord = a as Record<string, unknown>;
+    const bRecord = b as Record<string, unknown>;
+    const aKeys = Object.keys(aRecord);
+    if (aKeys.length !== Object.keys(bRecord).length) return false;
+    return aKeys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(bRecord, key) &&
+        deepEqual(aRecord[key], bRecord[key]),
+    );
+  }
+  return false;
+}
+
+export function sameSentenceOrphan(
+  a: OrphanSentence,
+  b: OrphanSentence,
+): boolean {
+  return (
+    a.reason === b.reason &&
+    deepEqual(a.aligned_old, b.aligned_old) &&
+    deepEqual(a.aligned_new, b.aligned_new) &&
+    a.old_text === b.old_text &&
+    deepEqual(a.new_texts, b.new_texts) &&
+    a.suggested_target === b.suggested_target &&
+    deepEqual(a.alternatives, b.alternatives) &&
+    deepEqual(a.dependents, b.dependents)
+  );
+}
+
+export function sameRangeOrphan(a: OrphanRange, b: OrphanRange): boolean {
+  return (
+    a.reason === b.reason &&
+    deepEqual(a.old_bounds, b.old_bounds) &&
+    deepEqual(a.new_bounds, b.new_bounds) &&
+    a.head_overlay_id === b.head_overlay_id &&
+    a.head_rejected === b.head_rejected
+  );
+}
+
+function sentenceOrphanMaps(
+  oldSummary: OrphanSummary,
+  fresh: OrphanSummary,
+): {
+  oldById: Map<string, OrphanSentence>;
+  freshById: Map<string, OrphanSentence>;
+} {
+  return {
+    oldById: new Map(
+      oldSummary.orphan_sentences.map((orphan) => [
+        orphan.sentence_id_old,
+        orphan,
+      ]),
+    ),
+    freshById: new Map(
+      fresh.orphan_sentences.map((orphan) => [
+        orphan.sentence_id_old,
+        orphan,
+      ]),
+    ),
+  };
+}
+
+function rangeOrphanMaps(
+  oldSummary: OrphanSummary,
+  fresh: OrphanSummary,
+): {
+  oldByKey: Map<string, OrphanRange>;
+  freshByKey: Map<string, OrphanRange>;
+} {
+  return {
+    oldByKey: new Map(
+      oldSummary.orphan_ranges.map((orphan) => [orphan.range_key, orphan]),
+    ),
+    freshByKey: new Map(
+      fresh.orphan_ranges.map((orphan) => [orphan.range_key, orphan]),
+    ),
+  };
+}
+
+export function sentenceChoicesToRechoose(
+  previous: SentenceChoiceMap,
+  oldSummary: OrphanSummary,
+  fresh: OrphanSummary,
+): string[] {
+  const { oldById, freshById } = sentenceOrphanMaps(oldSummary, fresh);
+  const ids: string[] = [];
+  for (const [id, choice] of Object.entries(previous)) {
+    if (choice === undefined) continue;
+    const freshEntry = freshById.get(id);
+    if (freshEntry === undefined) continue;
+    const oldEntry = oldById.get(id);
+    if (oldEntry === undefined || !sameSentenceOrphan(oldEntry, freshEntry)) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+export function rangeChoicesToRechoose(
+  previous: RangeChoiceMap,
+  oldSummary: OrphanSummary,
+  fresh: OrphanSummary,
+): string[] {
+  const { oldByKey, freshByKey } = rangeOrphanMaps(oldSummary, fresh);
+  const keys: string[] = [];
+  for (const [key, choice] of Object.entries(previous)) {
+    if (choice === undefined) continue;
+    const freshEntry = freshByKey.get(key);
+    if (freshEntry === undefined) continue;
+    const oldEntry = oldByKey.get(key);
+    if (oldEntry === undefined || !sameRangeOrphan(oldEntry, freshEntry)) {
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
 export function retainSentenceChoices(
   previous: SentenceChoiceMap,
+  oldSummary: OrphanSummary,
   fresh: OrphanSummary,
 ): SentenceChoiceMap {
-  const keptIds = new Set(
-    fresh.orphan_sentences.map((orphan) => orphan.sentence_id_old),
-  );
+  const { oldById, freshById } = sentenceOrphanMaps(oldSummary, fresh);
   const next: SentenceChoiceMap = {};
   for (const [id, choice] of Object.entries(previous)) {
-    if (choice !== undefined && keptIds.has(id)) {
+    if (choice === undefined) continue;
+    const oldEntry = oldById.get(id);
+    const freshEntry = freshById.get(id);
+    if (
+      oldEntry !== undefined &&
+      freshEntry !== undefined &&
+      sameSentenceOrphan(oldEntry, freshEntry)
+    ) {
       next[id] = choice;
     }
   }
@@ -88,14 +227,20 @@ export function retainSentenceChoices(
 
 export function retainRangeChoices(
   previous: RangeChoiceMap,
+  oldSummary: OrphanSummary,
   fresh: OrphanSummary,
 ): RangeChoiceMap {
-  const keptKeys = new Set(
-    fresh.orphan_ranges.map((orphan) => orphan.range_key),
-  );
+  const { oldByKey, freshByKey } = rangeOrphanMaps(oldSummary, fresh);
   const next: RangeChoiceMap = {};
   for (const [key, choice] of Object.entries(previous)) {
-    if (choice !== undefined && keptKeys.has(key)) {
+    if (choice === undefined) continue;
+    const oldEntry = oldByKey.get(key);
+    const freshEntry = freshByKey.get(key);
+    if (
+      oldEntry !== undefined &&
+      freshEntry !== undefined &&
+      sameRangeOrphan(oldEntry, freshEntry)
+    ) {
       next[key] = choice;
     }
   }

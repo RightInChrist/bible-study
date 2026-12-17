@@ -19,8 +19,10 @@ import {
   acceptAllSuggested,
   allOrphansChosen,
   buildReimportRequest,
+  rangeChoicesToRechoose,
   retainRangeChoices,
   retainSentenceChoices,
+  sentenceChoicesToRechoose,
   type RangeChoice,
   type RangeChoiceMap,
   type SentenceChoice,
@@ -34,6 +36,7 @@ import { RangeOrphanRow } from "../components/orphan/RangeOrphanRow";
 import { ReimportResultPanel } from "../components/orphan/ReimportResultPanel";
 import { hasGreekChanges } from "../components/orphan/reimportResult";
 import { SentenceOrphanRow } from "../components/orphan/SentenceOrphanRow";
+import { orphanIntroText } from "../components/orphan/orphanText";
 
 interface OrphanResolutionLocationState {
   orphanSummary?: OrphanSummary;
@@ -54,6 +57,12 @@ function OrphanResolutionInner() {
   );
   const [sentenceChoices, setSentenceChoices] = useState<SentenceChoiceMap>({});
   const [rangeChoices, setRangeChoices] = useState<RangeChoiceMap>({});
+  const [rechooseSentenceIds, setRechooseSentenceIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [rechooseRangeKeys, setRechooseRangeKeys] = useState<Set<string>>(
+    new Set(),
+  );
   const [errorInfo, setErrorInfo] = useState<OrphanErrorDisplay | null>(null);
 
   useEffect(() => {
@@ -70,7 +79,7 @@ function OrphanResolutionInner() {
   if (summary === null && result === null) {
     return (
       <div className="orphan-page" data-testid="orphan-page-empty">
-        <h1>Orphan resolution</h1>
+        <h1>Work affected by the new Greek text</h1>
         <div className="empty-block">
           No pending orphans. Trigger a re-import from the status pill to refresh.
         </div>
@@ -80,6 +89,7 @@ function OrphanResolutionInner() {
 
   const onApply = (): void => {
     if (summary === null) return;
+    const oldSummary = summary;
     setErrorInfo(null);
     const request = buildReimportRequest(summary, sentenceChoices, rangeChoices);
     reimport.mutate(request, {
@@ -88,16 +98,39 @@ function OrphanResolutionInner() {
         setSummary(null);
         setSentenceChoices({});
         setRangeChoices({});
+        setRechooseSentenceIds(new Set());
+        setRechooseRangeKeys(new Set());
       },
       onError: (err: Error) => {
         const info = describeReimportError(err);
         if (info.freshSummary !== null) {
           const fresh = info.freshSummary;
-          setSummary(fresh);
-          setSentenceChoices((previous) =>
-            retainSentenceChoices(previous, fresh),
+          const droppedSentenceIds = sentenceChoicesToRechoose(
+            sentenceChoices,
+            oldSummary,
+            fresh,
           );
-          setRangeChoices((previous) => retainRangeChoices(previous, fresh));
+          const droppedRangeKeys = rangeChoicesToRechoose(
+            rangeChoices,
+            oldSummary,
+            fresh,
+          );
+          setSummary(fresh);
+          setSentenceChoices(
+            retainSentenceChoices(sentenceChoices, oldSummary, fresh),
+          );
+          setRangeChoices(
+            retainRangeChoices(rangeChoices, oldSummary, fresh),
+          );
+          setRechooseSentenceIds(new Set(droppedSentenceIds));
+          setRechooseRangeKeys(new Set(droppedRangeKeys));
+          const droppedCount =
+            droppedSentenceIds.length + droppedRangeKeys.length;
+          const countMessage = `${droppedCount} ${
+            droppedCount === 1 ? "row needs" : "rows need"
+          } choosing again.`;
+          setErrorInfo({ ...info, message: `${info.message} ${countMessage}` });
+          return;
         }
         setErrorInfo(info);
       },
@@ -119,7 +152,7 @@ function OrphanResolutionInner() {
 
   return (
     <div className="orphan-page" data-testid="orphan-page">
-      <h1>Orphan resolution</h1>
+      <h1>Work affected by the new Greek text</h1>
 
       {errorInfo !== null ? (
         <div className="error-block" role="alert" data-testid="orphan-error">
@@ -144,12 +177,7 @@ function OrphanResolutionInner() {
 
       {summary !== null ? (
         <>
-          <p data-testid="orphan-intro">
-            {summary.total} orphan(s) reference sentences or ranges that the new
-            fixture set would remove or change. Pick a disposition for every
-            orphan, then click <strong>Apply</strong>. Nothing is applied until
-            every row has a complete choice.
-          </p>
+          <p data-testid="orphan-intro">{orphanIntroText(summary)}</p>
 
           <div className="orphan-page__toolbar">
             <button
@@ -162,7 +190,7 @@ function OrphanResolutionInner() {
               }
               data-testid="orphan-accept-suggested"
             >
-              Accept all suggested remaps
+              Accept all suggested moves
             </button>
           </div>
 
@@ -175,12 +203,20 @@ function OrphanResolutionInner() {
                     key={orphan.sentence_id_old}
                     orphan={orphan}
                     choice={sentenceChoices[orphan.sentence_id_old]}
-                    onChange={(choice: SentenceChoice) =>
+                    needsRechoose={rechooseSentenceIds.has(
+                      orphan.sentence_id_old,
+                    )}
+                    onChange={(choice: SentenceChoice) => {
                       setSentenceChoices((previous) => ({
                         ...previous,
                         [orphan.sentence_id_old]: choice,
-                      }))
-                    }
+                      }));
+                      setRechooseSentenceIds((previous) => {
+                        const next = new Set(previous);
+                        next.delete(orphan.sentence_id_old);
+                        return next;
+                      });
+                    }}
                   />
                 ))}
               </ul>
@@ -196,12 +232,18 @@ function OrphanResolutionInner() {
                     key={orphan.range_key}
                     orphan={orphan}
                     choice={rangeChoices[orphan.range_key]}
-                    onChange={(choice: RangeChoice) =>
+                    needsRechoose={rechooseRangeKeys.has(orphan.range_key)}
+                    onChange={(choice: RangeChoice) => {
                       setRangeChoices((previous) => ({
                         ...previous,
                         [orphan.range_key]: choice,
-                      }))
-                    }
+                      }));
+                      setRechooseRangeKeys((previous) => {
+                        const next = new Set(previous);
+                        next.delete(orphan.range_key);
+                        return next;
+                      });
+                    }}
                   />
                 ))}
               </ul>

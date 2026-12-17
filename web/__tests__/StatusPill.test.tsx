@@ -258,6 +258,50 @@ describe("StatusPill re-import button", () => {
     );
   });
 
+  it.each([
+    [
+      "a network error",
+      async (): Promise<Response> => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+    [
+      "a response with no error body",
+      async (): Promise<Response> =>
+        new Response("bad gateway", {
+          status: 502,
+          headers: { "content-type": "text/plain" },
+        }),
+    ],
+  ])(
+    "does not claim nothing changed after %s on the status pill",
+    async (_label, responder) => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/v1/admin/fixture-status") {
+          return new Response(JSON.stringify(staleStatus()), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === "/api/v1/admin/reimport") {
+          return responder();
+        }
+        return new Response("{}", { status: 404 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      renderPillAt("/");
+      const btn = await screen.findByTestId("status-pill-reimport");
+      await userEvent.click(btn);
+      const error = await screen.findByTestId("status-pill-error");
+      expect(error).toHaveTextContent(
+        "No answer came back, so the re-import may or may not have finished. Reload the page and check the status pill before trying again.",
+      );
+      expect(error).not.toHaveTextContent(/Nothing was changed/i);
+    },
+  );
+
   it("shows the in-progress toast on 409 import_in_progress", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();

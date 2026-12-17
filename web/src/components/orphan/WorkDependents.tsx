@@ -17,8 +17,10 @@ export function WorkDependents({ dependents }: Props) {
       {dependents.candidates.length > 0 ? (
         <details>
           <summary>
-            Show {dependents.candidates.length} dependent{" "}
-            {dependents.candidates.length === 1 ? "candidate" : "candidates"}
+            Show {dependents.candidates.length} dependent Claude{" "}
+            {dependents.candidates.length === 1
+              ? "translation"
+              : "translations"}
           </summary>
           <ul className="orphan-row__candidates">
             {dependents.candidates.map((candidate) => (

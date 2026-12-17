@@ -5,10 +5,16 @@ import { boundsText, rangeReasonText } from "./orphanText";
 interface Props {
   orphan: OrphanRange;
   choice: RangeChoice | undefined;
+  needsRechoose?: boolean;
   onChange: (choice: RangeChoice) => void;
 }
 
-export function RangeOrphanRow({ orphan, choice, onChange }: Props) {
+export function RangeOrphanRow({
+  orphan,
+  choice,
+  needsRechoose = false,
+  onChange,
+}: Props) {
   const key = orphan.range_key;
   const bounds = boundsText(orphan);
   const head =
@@ -24,6 +30,15 @@ export function RangeOrphanRow({ orphan, choice, onChange }: Props) {
           {rangeReasonText(orphan.reason)}
         </span>
       </div>
+
+      {needsRechoose ? (
+        <div
+          className="orphan-row__rechoose"
+          data-testid={`rechoose-${key}`}
+        >
+          This row changed since you chose, so choose again.
+        </div>
+      ) : null}
 
       <div className="orphan-row__bounds">
         <div>

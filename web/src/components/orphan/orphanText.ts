@@ -6,6 +6,7 @@ import type {
   CosmeticChange,
   OrphanRange,
   OrphanSentence,
+  OrphanSummary,
   RangeOrphanReason,
   RemapTextChange,
   SentenceDependents,
@@ -55,7 +56,7 @@ export function dependentPartList(dependents: SentenceDependents): string[] {
   const candidateCount = dependents.candidates.length;
   if (candidateCount > 0) {
     parts.push(
-      `${candidateCount} Claude ${plural(candidateCount, "candidate", "candidates")}`,
+      `${candidateCount} Claude ${plural(candidateCount, "translation", "translations")}`,
     );
   }
   if (dependents.ranking !== null) {
@@ -74,16 +75,6 @@ export function dependentPartList(dependents: SentenceDependents): string[] {
       `${dependents.hidden_combo_count} hidden ${plural(dependents.hidden_combo_count, "combo", "combos")}`,
     );
   }
-  if (dependents.run_item_count > 0) {
-    parts.push(
-      `${dependents.run_item_count} run ${plural(dependents.run_item_count, "item", "items")}`,
-    );
-  }
-  if (dependents.snapshot_count > 0) {
-    parts.push(
-      `${dependents.snapshot_count} ${plural(dependents.snapshot_count, "snapshot", "snapshots")}`,
-    );
-  }
   return parts;
 }
 
@@ -99,7 +90,7 @@ export function describeDelete(orphan: OrphanSentence): string {
       )
       .join(", ");
     parts.push(
-      `${candidateCount} Claude ${plural(candidateCount, "candidate", "candidates")}: ${candidates}`,
+      `${candidateCount} Claude ${plural(candidateCount, "translation", "translations")}: ${candidates}`,
     );
   }
   if (dependents.ranking !== null) {
@@ -121,18 +112,37 @@ export function describeDelete(orphan: OrphanSentence): string {
   }
   if (dependents.run_item_count > 0) {
     parts.push(
-      `${dependents.run_item_count} run ${plural(dependents.run_item_count, "item", "items")}`,
+      `${dependents.run_item_count} run ${plural(dependents.run_item_count, "record", "records")}`,
     );
   }
   if (dependents.snapshot_count > 0) {
     parts.push(
-      `${dependents.snapshot_count} ${plural(dependents.snapshot_count, "snapshot", "snapshots")}`,
+      `${dependents.snapshot_count} source ${plural(dependents.snapshot_count, "record", "records")}`,
     );
   }
   if (parts.length === 0) {
     return "Delete will remove no dependent work.";
   }
-  return `Delete will remove ${parts.join("; ")}. The pre-reimport backup keeps a copy.`;
+  return `Delete will remove ${parts.join("; ")}. The backup made just before keeps a copy.`;
+}
+
+export function orphanIntroText(summary: OrphanSummary): string {
+  const parts: string[] = [];
+  const sentences = summary.orphan_sentences.length;
+  const ranges = summary.orphan_ranges.length;
+  if (sentences > 0) {
+    parts.push(
+      `${sentences} ${plural(sentences, "sentence", "sentences")}`,
+    );
+  }
+  if (ranges > 0) {
+    parts.push(
+      `${ranges} ${plural(ranges, "red-letter range", "red-letter ranges")}`,
+    );
+  }
+  const affected =
+    parts.length > 0 ? parts.join(" and ") : "no sentences or red-letter ranges";
+  return `The new source files change or renumber ${affected} that you have work on. Choose what happens to each one, then press Apply. Nothing changes until you do, and a backup is made first.`;
 }
 
 export function boundsText(orphan: OrphanRange): {

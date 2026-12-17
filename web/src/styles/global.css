@@ -939,6 +939,37 @@ button:disabled {
   align-items: center;
 }
 
+.orphan-row__delete-button {
+  background: transparent;
+  border: 1px solid var(--row-border);
+  color: var(--muted-fg);
+  font-size: 0.85rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+}
+
+.orphan-row__delete-button:hover:not(:disabled) {
+  color: var(--fg);
+}
+
+.orphan-row__rechoose {
+  margin: 0.35rem 0;
+  padding: 0.3rem 0.5rem;
+  border-left: 3px solid var(--rule-red);
+  background: var(--muted-bg);
+  font-size: 0.9rem;
+}
+
+.orphan-row__more {
+  margin: 0.35rem 0;
+  font-size: 0.9rem;
+}
+
+.orphan-row__more summary {
+  cursor: pointer;
+  color: var(--link);
+}
+
 .orphan-row__delete-detail {
   margin-top: 0.4rem;
   padding: 0.4rem 0.6rem;

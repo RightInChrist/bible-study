@@ -26,7 +26,10 @@ import type {
 import { ApiError } from "../api/client";
 import { useFixtureStatus, useReimport } from "../api/hooks";
 import { AuthOnly } from "./AuthOnly";
-import { describeReimportError } from "./orphan/orphanErrors";
+import {
+  describeReimportError,
+  REIMPORT_NO_ANSWER_MESSAGE,
+} from "./orphan/orphanErrors";
 import { ReimportResultPanel } from "./orphan/ReimportResultPanel";
 import { hasGreekChanges } from "./orphan/reimportResult";
 
@@ -90,7 +93,7 @@ function ReimportButton({ stale }: ReimportButtonProps) {
         },
         onError: (err: Error) => {
           if (!(err instanceof ApiError) || !err.body) {
-            setErrorBlock(err.message);
+            setErrorBlock(REIMPORT_NO_ANSWER_MESSAGE);
             return;
           }
           if (err.status === 409 && err.body.code === "orphans_detected") {

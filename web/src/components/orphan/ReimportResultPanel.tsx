@@ -30,7 +30,7 @@ export function ReimportResultPanel({ result, compact = false }: Props) {
         <li>Interlinear words: {result.bib_interlinear_words}</li>
         <li>Red-letter source ranges: {result.red_letter_source_ranges}</li>
         <li>Style prompts: {result.style_prompts}</li>
-        <li>Remapped sentences: {remapped}</li>
+        <li>Moved sentences: {remapped}</li>
         <li>Deleted sentences: {deleted}</li>
         <li data-testid="reimport-red-letter-count">
           Red-letter count before → after: {before} → {after}

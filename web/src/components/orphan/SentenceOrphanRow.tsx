@@ -8,10 +8,16 @@ import { WorkDependents } from "./WorkDependents";
 interface Props {
   orphan: OrphanSentence;
   choice: SentenceChoice | undefined;
+  needsRechoose?: boolean;
   onChange: (choice: SentenceChoice) => void;
 }
 
-export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
+export function SentenceOrphanRow({
+  orphan,
+  choice,
+  needsRechoose = false,
+  onChange,
+}: Props) {
   const id = orphan.sentence_id_old;
   const [typedTarget, setTypedTarget] = useState("");
 
@@ -19,6 +25,28 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
     choice?.action === "remap" && orphan.alternatives.includes(choice.to)
       ? choice.to
       : "";
+
+  const typedField = (
+    <div className="orphan-row__typed">
+      <label className="orphan-row__field">
+        Or type a sentence id:{" "}
+        <input
+          type="text"
+          value={typedTarget}
+          onChange={(event) => setTypedTarget(event.target.value)}
+          data-testid={`target-input-${id}`}
+        />
+      </label>{" "}
+      <button
+        type="button"
+        disabled={typedTarget.trim().length === 0}
+        onClick={() => onChange({ action: "remap", to: typedTarget.trim() })}
+        data-testid={`use-typed-${id}`}
+      >
+        Move to this id
+      </button>
+    </div>
+  );
 
   return (
     <li className="orphan-row" data-testid={`sentence-orphan-${id}`}>
@@ -28,6 +56,15 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
           {sentenceReasonText(orphan.reason)}
         </span>
       </div>
+
+      {needsRechoose ? (
+        <div
+          className="orphan-row__rechoose"
+          data-testid={`rechoose-${id}`}
+        >
+          This row changed since you chose, so choose again.
+        </div>
+      ) : null}
 
       <div className="orphan-row__ids">
         {orphan.aligned_old.join(", ")} →{" "}
@@ -44,7 +81,7 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
           </div>
         </div>
         <div>
-          <div className="orphan-row__label">Aligned new Greek</div>
+          <div className="orphan-row__label">New Greek</div>
           {orphan.new_texts.length > 0 ? (
             orphan.new_texts.map((text, index) => (
               <div
@@ -68,13 +105,13 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
           ? "No choice yet."
           : choice.action === "delete"
             ? "Chosen: delete this sentence's work."
-            : `Chosen: remap to ${choice.to}.`}
+            : `Chosen: move to ${choice.to}.`}
       </div>
 
       {orphan.suggested_target !== null ? (
         <div className="orphan-row__suggested">
           <span>
-            Suggested target: <code>{orphan.suggested_target}</code>
+            Suggested: <code>{orphan.suggested_target}</code>
           </span>{" "}
           <button
             type="button"
@@ -86,7 +123,7 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
             }
             data-testid={`use-suggested-${id}`}
           >
-            Use suggested remap
+            Move to {orphan.suggested_target}
           </button>
         </div>
       ) : (
@@ -114,31 +151,19 @@ export function SentenceOrphanRow({ orphan, choice, onChange }: Props) {
         </label>
       ) : null}
 
-      <div className="orphan-row__typed">
-        <label className="orphan-row__field">
-          Or type a sentence id:{" "}
-          <input
-            type="text"
-            value={typedTarget}
-            onChange={(event) => setTypedTarget(event.target.value)}
-            data-testid={`target-input-${id}`}
-          />
-        </label>{" "}
-        <button
-          type="button"
-          disabled={typedTarget.trim().length === 0}
-          onClick={() =>
-            onChange({ action: "remap", to: typedTarget.trim() })
-          }
-          data-testid={`use-typed-${id}`}
-        >
-          Remap to this id
-        </button>
-      </div>
+      {orphan.suggested_target !== null ? (
+        <details className="orphan-row__more">
+          <summary>Choose another sentence</summary>
+          {typedField}
+        </details>
+      ) : (
+        typedField
+      )}
 
       <div className="orphan-row__actions">
         <button
           type="button"
+          className="orphan-row__delete-button"
           aria-pressed={choice?.action === "delete"}
           onClick={() => onChange({ action: "delete" })}
           data-testid={`delete-${id}`}

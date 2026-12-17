@@ -180,11 +180,30 @@ describe("OrphanResolutionPage", () => {
     expect(screen.getByTestId("new-greek-mat-1-2-0")).toHaveTextContent(
       "new greek text",
     );
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Work affected by the new Greek text",
+    );
+    expect(screen.getByTestId("orphan-intro")).toHaveTextContent(
+      "The new source files change or renumber 1 sentence that you have work on. Choose what happens to each one, then press Apply. Nothing changes until you do, and a backup is made first.",
+    );
     const row = screen.getByTestId("sentence-orphan-mat-1-2");
     expect(row).toHaveTextContent(/split or merged/i);
     expect(row).not.toHaveTextContent("sentence_resegmented");
-    expect(row).toHaveTextContent(/1 Claude candidate/);
+    expect(row).toHaveTextContent(/1 Claude translation/);
     expect(row).toHaveTextContent(/ranking \(partial, 1 entry\)/);
+    expect(row).not.toHaveTextContent(/run item|snapshot/i);
+    expect(row).toHaveTextContent(/Suggested: mat-1-1/);
+    expect(
+      screen.getByTestId("use-suggested-mat-1-2"),
+    ).toHaveTextContent("Move to mat-1-1");
+    expect(screen.getByTestId("orphan-accept-suggested")).toHaveTextContent(
+      "Accept all suggested moves",
+    );
+    const disclosure = screen
+      .getByText("Choose another sentence")
+      .closest("details");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure).not.toHaveAttribute("open");
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
       /No choice yet/,
     );
@@ -193,13 +212,44 @@ describe("OrphanResolutionPage", () => {
     expect(within(screen.getByTestId("greek-changes")).queryByRole("button")).toBeNull();
   });
 
+  it("uses plain wording with correct singular and plural counts", () => {
+    const summary = buildSummary({
+      orphan_sentences: [
+        buildSentence(),
+        buildSentence({
+          sentence_id_old: "mat-1-3",
+          suggested_target: "mat-1-4",
+        }),
+      ],
+      orphan_ranges: [buildRange()],
+      total: 3,
+    });
+    renderPage({ orphanSummary: summary });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Work affected by the new Greek text",
+    );
+    expect(screen.getByTestId("orphan-intro")).toHaveTextContent(
+      "The new source files change or renumber 2 sentences and 1 red-letter range that you have work on. Choose what happens to each one, then press Apply. Nothing changes until you do, and a backup is made first.",
+    );
+    const row = screen.getByTestId("sentence-orphan-mat-1-2");
+    expect(row).toHaveTextContent("Old Greek");
+    expect(row).toHaveTextContent("New Greek");
+    expect(row).not.toHaveTextContent("Aligned new Greek");
+    expect(row).toHaveTextContent("Suggested: mat-1-1");
+    expect(
+      screen.getAllByText(
+        "Work depends on this sentence: 1 Claude translation, ranking (partial, 1 entry).",
+      ),
+    ).toHaveLength(2);
+  });
+
   it("picks the suggested target in one click, or an alternative, or a typed id, and delete explains exactly what goes", async () => {
     renderPage({ orphanSummary: buildSummary() });
     const user = userEvent.setup();
 
     await user.click(screen.getByTestId("use-suggested-mat-1-2"));
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
-      /remap to mat-1-1/i,
+      /move to mat-1-1/i,
     );
     expect(screen.getByTestId("orphan-apply")).not.toBeDisabled();
 
@@ -208,27 +258,34 @@ describe("OrphanResolutionPage", () => {
       "mat-1-3",
     );
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
-      /remap to mat-1-3/i,
+      /move to mat-1-3/i,
     );
 
+    await user.click(screen.getByText("Choose another sentence"));
     await user.type(screen.getByTestId("target-input-mat-1-2"), "mat-9-9");
     await user.click(screen.getByTestId("use-typed-mat-1-2"));
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
-      /remap to mat-9-9/i,
+      /move to mat-9-9/i,
     );
 
     await user.click(screen.getByTestId("delete-mat-1-2"));
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
       /delete/i,
     );
+    expect(screen.getByTestId("delete-mat-1-2")).toHaveClass(
+      "orphan-row__delete-button",
+    );
     const deleteDetail = screen.getByTestId("delete-detail-mat-1-2");
-    expect(deleteDetail).toHaveTextContent(/1 Claude candidate: #42/);
+    expect(deleteDetail).toHaveTextContent(/1 Claude translation: #42/);
     expect(deleteDetail).toHaveTextContent(
       /claude-opus-4-7\+xhigh, literal-v1, SBLGNT_ONLY/,
     );
     expect(deleteDetail).toHaveTextContent(/the ranking \(partial, 1 entry\)/);
-    expect(deleteDetail).toHaveTextContent(/1 run item/);
-    expect(deleteDetail).toHaveTextContent(/1 snapshot/);
+    expect(deleteDetail).toHaveTextContent(/1 run record/);
+    expect(deleteDetail).toHaveTextContent(/1 source record/);
+    expect(deleteDetail).toHaveTextContent(
+      /The backup made just before keeps a copy/,
+    );
   });
 
   it("offers only the actions each range reason allows", async () => {
@@ -307,7 +364,7 @@ describe("OrphanResolutionPage", () => {
 
     await user.click(screen.getByTestId("orphan-accept-suggested"));
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
-      /remap to mat-1-1/i,
+      /move to mat-1-1/i,
     );
     expect(screen.getByTestId("choice-status-mat-1-3")).toHaveTextContent(
       /delete/i,
@@ -525,7 +582,7 @@ describe("OrphanResolutionPage", () => {
     expect(screen.getByTestId("sentence-orphan-mat-1-9")).toBeInTheDocument();
     expect(screen.queryByTestId("sentence-orphan-mat-1-4")).toBeNull();
     expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
-      /remap to mat-1-1/i,
+      /move to mat-1-1/i,
     );
     expect(screen.getByTestId("choice-status-mat-1-9")).toHaveTextContent(
       /No choice yet/,
@@ -541,6 +598,182 @@ describe("OrphanResolutionPage", () => {
       "mat-1-9": { action: "remap", to: "mat-1-10" },
     });
   });
+
+  it("on orphans_changed keeps a choice only when the row is unchanged, drops changed choices, counts and marks them", async () => {
+    const unchangedSentence = buildSentence();
+    const changedSentence = buildSentence({
+      sentence_id_old: "mat-1-3",
+      suggested_target: "mat-1-4",
+      alternatives: ["mat-1-5"],
+    });
+    const stableRange = buildRange({ range_key: "r-stable" });
+    const changedBounds = {
+      start_sentence_id: "mat-5-3",
+      start_word_offset: 1,
+      end_sentence_id: "mat-7-36",
+      end_word_offset: 4,
+    };
+    const changedRange = buildRange({
+      range_key: "r-changed",
+      reason: "source_range_changed",
+      new_bounds: changedBounds,
+      head_overlay_id: 7,
+      head_rejected: false,
+    });
+    const initial = buildSummary({
+      orphan_sentences: [unchangedSentence, changedSentence],
+      orphan_ranges: [stableRange, changedRange],
+      total: 4,
+      fingerprint: "old-fp",
+    });
+    const freshChangedSentence = buildSentence({
+      sentence_id_old: "mat-1-3",
+      suggested_target: "mat-1-4",
+      alternatives: ["mat-1-5"],
+      dependents: {
+        ...changedSentence.dependents,
+        candidates: [
+          {
+            ...changedSentence.dependents.candidates[0],
+            excerpt: "changed candidate excerpt",
+          },
+        ],
+      },
+    });
+    const freshChangedRange = buildRange({
+      range_key: "r-changed",
+      reason: "source_range_changed",
+      new_bounds: { ...changedBounds, end_sentence_id: "mat-7-38" },
+      head_overlay_id: 7,
+      head_rejected: false,
+    });
+    const freshNewSentence = buildSentence({
+      sentence_id_old: "mat-1-9",
+      suggested_target: "mat-1-10",
+    });
+    const fresh = buildSummary({
+      orphan_sentences: [
+        unchangedSentence,
+        freshChangedSentence,
+        freshNewSentence,
+      ],
+      orphan_ranges: [stableRange, freshChangedRange],
+      total: 5,
+      fingerprint: "fresh-fp",
+    });
+    mockFetchJson(409, {
+      code: "orphans_changed",
+      message: "The orphan set changed since the preview",
+      details: { orphan_summary: fresh },
+    });
+
+    renderPage({ orphanSummary: initial });
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("use-suggested-mat-1-2"));
+    await user.click(screen.getByTestId("delete-mat-1-3"));
+    await user.click(screen.getByTestId("range-reject-r-stable"));
+    await user.click(screen.getByTestId("range-keep-r-changed"));
+    await user.click(screen.getByTestId("orphan-apply"));
+
+    const error = await screen.findByTestId("orphan-error");
+    expect(error).toHaveTextContent(/2 rows need choosing again/i);
+
+    expect(screen.getByTestId("choice-status-mat-1-2")).toHaveTextContent(
+      /move to mat-1-1/i,
+    );
+    expect(screen.queryByTestId("rechoose-mat-1-2")).toBeNull();
+    expect(screen.getByTestId("choice-status-mat-1-3")).toHaveTextContent(
+      /No choice yet/,
+    );
+    expect(screen.getByTestId("rechoose-mat-1-3")).toHaveTextContent(
+      /choose again/i,
+    );
+    expect(screen.queryByTestId("rechoose-mat-1-9")).toBeNull();
+
+    expect(screen.getByTestId("choice-status-r-stable")).toHaveTextContent(
+      /Chosen: reject this range/i,
+    );
+    expect(screen.queryByTestId("rechoose-r-stable")).toBeNull();
+    expect(screen.getByTestId("choice-status-r-changed")).toHaveTextContent(
+      /No choice yet/,
+    );
+    expect(screen.getByTestId("rechoose-r-changed")).toHaveTextContent(
+      /choose again/i,
+    );
+
+    await user.click(screen.getByTestId("use-suggested-mat-1-3"));
+    expect(screen.queryByTestId("rechoose-mat-1-3")).toBeNull();
+    await user.click(screen.getByTestId("range-keep-r-changed"));
+    expect(screen.queryByTestId("rechoose-r-changed")).toBeNull();
+  });
+
+  it("drops a sentence choice when only the dependents changed", async () => {
+    const changed = buildSentence({ sentence_id_old: "mat-1-3" });
+    const initial = buildSummary({
+      orphan_sentences: [changed],
+      total: 1,
+      fingerprint: "old-fp",
+    });
+    const fresh = buildSummary({
+      orphan_sentences: [
+        buildSentence({
+          sentence_id_old: "mat-1-3",
+          dependents: { ...changed.dependents, tie_break_count: 2 },
+        }),
+      ],
+      total: 1,
+      fingerprint: "fresh-fp",
+    });
+    mockFetchJson(409, {
+      code: "orphans_changed",
+      message: "The orphan set changed since the preview",
+      details: { orphan_summary: fresh },
+    });
+    renderPage({ orphanSummary: initial });
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("delete-mat-1-3"));
+    await user.click(screen.getByTestId("orphan-apply"));
+    const error = await screen.findByTestId("orphan-error");
+    expect(error).toHaveTextContent(/1 row needs choosing again/i);
+    expect(screen.getByTestId("choice-status-mat-1-3")).toHaveTextContent(
+      /No choice yet/,
+    );
+    expect(screen.getByTestId("rechoose-mat-1-3")).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "a network error",
+      async (): Promise<Response> => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+    [
+      "a response with no error body",
+      async (): Promise<Response> =>
+        new Response("bad gateway", {
+          status: 502,
+          headers: { "content-type": "text/plain" },
+        }),
+    ],
+  ])(
+    "does not claim nothing changed after %s",
+    async (_label, responder) => {
+      const fetchMock = vi.fn(
+        async (_url: RequestInfo | URL, _init?: RequestInit) => responder(),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      renderPage({ orphanSummary: buildSummary() });
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId("use-suggested-mat-1-2"));
+      await user.click(screen.getByTestId("orphan-apply"));
+      const error = await screen.findByTestId("orphan-error");
+      expect(error).toHaveTextContent(
+        "No answer came back, so the re-import may or may not have finished. Reload the page and check the status pill before trying again.",
+      );
+      expect(error).not.toHaveTextContent(/Nothing was changed/i);
+    },
+  );
 
   it("names conflicting pairs on remap_conflict", async () => {
     mockFetchJson(409, {
