@@ -148,7 +148,7 @@ Layout (single sentence at a time):
 - **Main area**: a vertical list of **candidate cards**, one per option. A card carries: a draggable handle, a rank number badge, the candidate text (multi-line, full sentence), and a provenance footer:
   - For open-source translations: name + verse range (e.g. `BSB · 5:3`).
   - For Claude candidates: `claude · ${style_prompt_version} · ${source_set_label} · ${model} · ${timestamp}`.
-- **Right rail**: an **"Unranked"** holding column. New candidates land here. Cards in Unranked do not contribute to the GSV.
+- **Below the ranked list**: an **"Unranked"** holding group. Every candidate starts here, and new ones land here; the ranked list holds only what Gavin put in it. Cards in Unranked do not contribute to the GSV.
 - **Bottom action bar**: **Save ranking**, **Skip (mark as unrankable)**, **Next sentence** (`→` / `n` key), **Previous sentence** (`←` / `p` key).
 
 Interactions:
