@@ -27,7 +27,7 @@ A **reading** is one rendering of one sentence by one **recipe**: harness + mode
 
 ## 3. Where readings live
 
-Files are the record. Any database is rebuilt from them. `<root>` is the readings repo's top level under §9.1 (a), or `readings/` at the top of bible-study under (b). Every command takes it as `--from <root>`.
+Files are the record. Any database is rebuilt from them. `<root>` is the top level of a checkout of `pagehub-io/readings`. Every command takes it as `--from <root>`.
 
 ```
 <root>/
@@ -62,16 +62,16 @@ The app labels every listener reading **"Imagined listener"** wherever it appear
 
 ### Which repo
 
-Decision for Gavin, see §9.1. The plan works with either; the directory is the same.
+`pagehub-io/readings`, private (§9.1). It holds only the files above and its workflow. All code, this package included, stays in bible-study.
 
 ## 4. The interface in front of the data
 
-A small Python package, `bible_readings/`, in the bible-study repo, is the only code that touches the files. The package name differs from the data root so the two can't collide under §9.1 (b).
+A small Python package, `bible_readings/`, in the bible-study repo, is the only code that touches the files.
 
 - `ReadingStore.add(reading) -> id`, `.get(id)`, `.list(sentence_id=None, recipe=None)`.
 - `validate(path) -> list[Problem]`: schema, hashes, id and path agreement, sizes (64 KB a file), UTF-8, no extra files, no symlinks.
 - Two commands: `python -m bible_readings check --from <root> [--base <ref>]` and `python -m bible_readings load --from <root> --to <url>`.
-- Under §9.1 (a), the readings repo holds no code: its CI and the loader run `bible_readings` from bible-study at a commit pinned in the readings repo's workflow (§8), and the loader is pointed at a readings checkout with `--from`.
+- The readings repo holds no code: its CI and the loader run `bible_readings` from bible-study at a commit pinned in the readings repo's workflow (§8), and the loader is pointed at a readings checkout with `--from`.
 
 **The loader** writes to a database through one interface with two implementations: SQLite now, Postgres (Neon) when there is a deployed app. Only SQLite is built here. SQL stays in the portable subset, and IDs are text, so the second one is a port and not a redesign.
 
@@ -148,7 +148,7 @@ No accounts, payments or user data are involved.
 
 ## 9. Decisions for Gavin
 
-1. **Where the files live.** (a) ★ A new private repo, `pagehub-io/readings`: the factory's app is already in that organisation, hundreds of factory PRs stay out of the app's history, and nothing is public until he chooses. (b) A `readings/` folder in the bible-study repo, which is public: one place, but every imagined listener reading is published as it lands.
+1. **Where the files live.** *Decided 17 Dec 2026* (ask #1751): "a) New private repo; you create it". `pagehub-io/readings` exists, private. The other option was a folder in this public repo, which would have published every imagined-listener reading as it landed.
 
 Everything else here is the lead's call and cheap to change.
 
@@ -156,7 +156,7 @@ Everything else here is the lead's call and cheap to change.
 
 | # | Slice | Builder | Proof |
 |---|---|---|---|
-| 1 | Format, `ReadingStore`, `check`, export of the 365 | DeepSeek | Round trip of all 365 is equal field by field. R8's 20-branch merge. Each bad case in §8 fails `check`. |
+| 1 | Format, `ReadingStore`, `check`, export of the 365 into `pagehub-io/readings` by its own PR | DeepSeek | Round trip of all 365 is equal field by field. R8's 20-branch merge. Each bad case in §8 fails `check`. |
 | 2 | Migration, loader, matching | DeepSeek | Load twice, no change. A shifted fixture attaches by Greek. An ambiguous one is `unmatched`. Saved-work tables are byte-identical before and after on a copy of the real database. |
 | 3 | `reading` in rankings, tie-breaks, hide and GSV | DeepSeek | Rank a reading, see it in the GSV with its provenance. A reading tied at rank 1 with a translation, the tie broken for the reading, and the GSV prints the reading. Saved-work tables are byte-identical before and after the table rebuilds on a copy of the real database, as in slice 2. Existing rankings and evals unchanged. |
 | 4 | Compare tab | DeepSeek | Browser check on the real 365 plus fixtures. Script text renders inert. |
