@@ -11,13 +11,20 @@
  * Tied-with-above is rendered by the *parent* (CandidateList) since it
  * affects the position number; we just expose a toggle button here.
  */
+import { useRef } from "react";
+
 import type {
   AvailableCandidate,
   CandidateRef,
   CandidateResponse,
   RankingEntry,
 } from "../../api/types";
+import { parseStructured } from "../../candidates/parseStructured";
 import { SourcesSeen } from "../SourcesSeen";
+import {
+  hasStructuredSections,
+  StructuredCandidate,
+} from "../StructuredCandidate";
 
 interface Props {
   entry: RankingEntry;
@@ -57,11 +64,12 @@ function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }) {
   );
 }
 
-function cardText(card: AvailableCandidate): string {
+export function cardText(card: AvailableCandidate): string {
   if (card.kind === "translation") {
     return card.text;
   }
-  return card.candidate.candidate_text;
+  const structured = parseStructured(card.candidate.candidate_text);
+  return structured ? structured.english : card.candidate.candidate_text;
 }
 
 export function CandidateCard({
@@ -76,6 +84,11 @@ export function CandidateCard({
   onDrop,
   onDragEnd,
 }: Props) {
+  const suppressDragRef = useRef(false);
+  const structured =
+    card.kind === "claude"
+      ? parseStructured(card.candidate.candidate_text)
+      : null;
   const text = cardText(card);
   const positionLabel = entry.tied_with_above
     ? `=${entry.rank}`
@@ -94,7 +107,14 @@ export function CandidateCard({
       role="article"
       aria-label={`Rank ${entry.rank}: ${refLabel(entry.candidate_ref)}`}
       draggable
-      onDragStart={onDragStart}
+      onDragStart={(e) => {
+        if (suppressDragRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onDragStart();
+      }}
       onDragOver={onDragOver}
       onDrop={onDrop}
       onDragEnd={onDragEnd}
@@ -107,6 +127,44 @@ export function CandidateCard({
       </div>
       <div className="rank-card__body">
         <div className="rank-card__text">{text}</div>
+        {structured && hasStructuredSections(structured) ? (
+          <details
+            className="rank-card__notes"
+            data-testid="rank-card__notes"
+            draggable={false}
+            onMouseDown={() => {
+              suppressDragRef.current = true;
+              window.addEventListener(
+                "mouseup",
+                () => {
+                  suppressDragRef.current = false;
+                },
+                { once: true },
+              );
+            }}
+            onMouseUp={() => {
+              suppressDragRef.current = false;
+            }}
+            onDragStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <summary
+              className="rank-card__notes-summary"
+              data-testid="rank-card__notes-summary"
+              draggable={false}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                }
+              }}
+            >
+              Notes
+            </summary>
+            <StructuredCandidate candidate={structured} showEnglish={false} />
+          </details>
+        ) : null}
         {card.kind === "claude" ? (
           <ClaudeProvenance candidate={card.candidate} />
         ) : (
