@@ -81,7 +81,7 @@ function OrphanResolutionInner() {
       <div className="orphan-page" data-testid="orphan-page-empty">
         <h1>Work affected by the new Greek text</h1>
         <div className="empty-block">
-          No pending orphans. Trigger a re-import from the status pill to refresh.
+          Nothing is waiting for a choice. If a re-import would affect saved work, it shows up here.
         </div>
       </div>
     );
