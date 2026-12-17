@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.admin.schemas import ErrorResponse
 from api.claude.worktree import ClaudeCodeWorktreeSpawner, WorktreeSpawner
+from api.db.import_lock import ImportInProgressError, import_lock_is_held
 from api.deps import db_connection
 from api.runs.runner import (
     RunCreationError,
@@ -70,7 +71,11 @@ def _domain_error_to_http(exc: RunCreationError) -> HTTPException:
     "/runs",
     response_model=RunResponse,
     response_model_exclude_none=True,
-    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+    },
 )
 async def create_run_route(
     body: CreateRunRequest,
@@ -83,6 +88,8 @@ async def create_run_route(
     from api.db.connection import open_connection
 
     settings = get_settings()
+    if import_lock_is_held(settings.database_path_absolute):
+        raise ImportInProgressError()
     conn = open_connection()
     try:
         try:

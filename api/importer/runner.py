@@ -19,12 +19,17 @@ from pathlib import Path
 
 from api.claude.prompts import body_sha256, load_prompt
 from api.db.connection import open_connection
+from api.importer.errors import FixtureImportError, ImportError_
 from api.importer.manifest import (
     Manifest,
     find_file,
     load_manifest,
     manifest_disk_hash,
     verify_manifest_files,
+)
+from api.importer.red_letter import (
+    RedLetterRangeEntry,
+    parse_red_letter_fixture_ranges,
 )
 from api.importer.segmenter import (
     SegmentedSentence,
@@ -36,30 +41,6 @@ from api.logging import get_logger
 
 
 _logger = get_logger("bible_study.importer")
-
-
-@dataclass(frozen=True)
-class ImportError_:
-    """Structured importer error.
-
-    Named ``ImportError_`` (trailing underscore) to avoid clashing with the
-    Python builtin ``ImportError``; callers raise via :class:`FixtureImportError`
-    below if a structured exception is needed.
-    """
-
-    code: str
-    message: str
-    details: dict[str, object] | None = None
-
-
-class FixtureImportError(Exception):
-    """Raised when the importer aborts (hash mismatch, missing file, …)."""
-
-    def __init__(self, code: str, message: str, details: dict[str, object] | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -186,52 +167,84 @@ def _build_red_letter_source_rows(
     sentence_index: dict[tuple[int, int], list[tuple[str, int]]],
     imported_at: str,
 ) -> list[tuple[object, ...]]:
-    """Convert the red-letter-range fixture (verse-range form) into source-range rows.
-
-    ``sentence_index`` maps ``(chapter, verse) -> [(sentence_id, word_count), ...]``,
-    which lets us pick the first sentence intersecting the start verse and the
-    last sentence intersecting the end verse. Word offsets default to 1 (start)
-    and the sentence's word_count (end) — i.e. whole sentences. Mid-sentence
-    word offsets are not yet authored in this stub fixture.
-    """
-    payload = json.loads(content)
-    rows: list[tuple[object, ...]] = []
-    for entry in payload.get("ranges", []):
-        start_chapter = int(entry["start_chapter"])
-        start_verse = int(entry["start_verse"])
-        end_chapter = int(entry["end_chapter"])
-        end_verse = int(entry["end_verse"])
-        origin = entry.get("origin", "manual")
-        note = entry.get("note")
-        # Pick the first sentence whose start verse covers (start_chapter, start_verse).
-        start_sids = sentence_index.get((start_chapter, start_verse))
-        end_sids = sentence_index.get((end_chapter, end_verse))
-        if not start_sids:
-            raise FixtureImportError(
-                code="red_letter_anchor_missing",
-                message=f"red-letter range start {start_chapter}:{start_verse} has no sentence",
-                details={"entry": entry},
-            )
-        if not end_sids:
-            raise FixtureImportError(
-                code="red_letter_anchor_missing",
-                message=f"red-letter range end {end_chapter}:{end_verse} has no sentence",
-                details={"entry": entry},
-            )
-        start_sid, _ = start_sids[0]
-        end_sid, end_word_count = end_sids[-1]
-        rows.append(
-            (
-                start_sid,
-                1,
-                end_sid,
-                end_word_count,
-                origin,
-                note,
-                imported_at,
-            )
+    """Convert the keyed red-letter-range fixture into source-range rows."""
+    entries: list[RedLetterRangeEntry] = parse_red_letter_fixture_ranges(
+        content, sentence_index
+    )
+    return [
+        (
+            entry.start_sentence_id,
+            entry.start_word_offset,
+            entry.end_sentence_id,
+            entry.end_word_offset,
+            entry.origin,
+            entry.note,
+            imported_at,
+            entry.key,
         )
-    return rows
+        for entry in entries
+    ]
+
+
+def _sync_red_letter_source_ranges(
+    conn: sqlite3.Connection,
+    red_letter_rows: list[tuple[object, ...]],
+) -> None:
+    """UPSERT ranges by range_key, keeping source_range_id stable.
+
+    A key missing from the fixture deletes its row only when no overlay chain
+    references it; a range with a chain is never deleted (part 2 replaces this
+    refusal with range dispositions).
+    """
+    fixture_keys = {str(row[7]) for row in red_letter_rows}
+    for row in red_letter_rows:
+        conn.execute(
+            """
+            INSERT INTO red_letter_source_ranges (
+                start_sentence_id, start_word_offset, end_sentence_id,
+                end_word_offset, origin, note, imported_at, range_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(range_key) DO UPDATE SET
+                start_sentence_id = excluded.start_sentence_id,
+                start_word_offset = excluded.start_word_offset,
+                end_sentence_id = excluded.end_sentence_id,
+                end_word_offset = excluded.end_word_offset,
+                origin = excluded.origin,
+                note = excluded.note,
+                imported_at = excluded.imported_at,
+                retired_at = NULL
+            """,
+            row,
+        )
+    existing = conn.execute(
+        "SELECT source_range_id, range_key FROM red_letter_source_ranges"
+    ).fetchall()
+    for existing_row in existing:
+        range_key = existing_row["range_key"]
+        if range_key is not None and str(range_key) in fixture_keys:
+            continue
+        source_range_id = int(existing_row["source_range_id"])
+        chain = conn.execute(
+            "SELECT 1 FROM red_letter_overlays WHERE source_range_id = ? LIMIT 1",
+            (source_range_id,),
+        ).fetchone()
+        if chain is not None:
+            raise FixtureImportError(
+                code="source_range_removed_with_chain",
+                message=(
+                    f"red-letter source range {source_range_id} "
+                    f"({range_key!r}) is gone from the fixture but has an "
+                    "overlay chain"
+                ),
+                details={
+                    "source_range_id": source_range_id,
+                    "range_key": range_key,
+                },
+            )
+        conn.execute(
+            "DELETE FROM red_letter_source_ranges WHERE source_range_id = ?",
+            (source_range_id,),
+        )
 
 
 def _execute_many(conn: sqlite3.Connection, sql: str, rows: list[tuple[object, ...]]) -> None:
@@ -409,7 +422,6 @@ def import_fixtures(
             # (they reflect the body the candidate was generated against).
             for table in (
                 "words",
-                "red_letter_source_ranges",
                 "bib_interlinear_words",
                 "english_verses",
                 "byzantine_verses",
@@ -477,16 +489,7 @@ def import_fixtures(
                 """,
                 bib_rows,
             )
-            _execute_many(
-                conn,
-                """
-                INSERT INTO red_letter_source_ranges (
-                    start_sentence_id, start_word_offset, end_sentence_id,
-                    end_word_offset, origin, note, imported_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                red_letter_rows,
-            )
+            _sync_red_letter_source_ranges(conn, red_letter_rows)
             # Style prompts: pure UPSERT-on-PK. Updates the row in place
             # so an FK from ``claude_candidates.style_prompt_version``
             # never dangles — that's the load-bearing difference from

@@ -35,6 +35,7 @@ from api.admin.schemas import (
 from api.db import backup as backup_module
 from api.db import backup_retention as backup_retention_module
 from api.db.connection import open_connection
+from api.db.import_lock import ImportInProgressError, acquire_import_lock
 from api.errors import DomainError
 from api.gsv.service import (
     compile_chapter_gsv,
@@ -65,8 +66,8 @@ from api.settings import get_commit_hash, get_settings
 _logger = get_logger("bible_study.admin")
 
 
-# Process-wide locks (PLAN §Idempotency).
-_REIMPORT_LOCK: asyncio.Lock = asyncio.Lock()
+# Process-wide lock for static builds. The reimport path uses the
+# cross-process file lock in ``api.db.import_lock`` instead.
 _BUILD_LOCK: asyncio.Lock = asyncio.Lock()
 
 
@@ -75,12 +76,16 @@ _BUILD_LOCK: asyncio.Lock = asyncio.Lock()
 # ---------------------------------------------------------------------------
 
 
-class ImportInProgressError(DomainError):
+class RunsActiveError(DomainError):
     status_code = 409
-    code = "import_in_progress"
+    code = "runs_active"
 
-    def __init__(self) -> None:
-        super().__init__("An import is already running.")
+    def __init__(self, run_ids: list[str]) -> None:
+        super().__init__(
+            "Generation runs are pending or running; finish or cancel them "
+            "before reimporting.",
+            details={"run_ids": run_ids},
+        )
 
 
 class BackupFailedError(DomainError):
@@ -477,16 +482,23 @@ async def run_reimport(
     exist, raises 409 with the structured ``orphan_summary``. Under
     ``force``, dispositions are applied first, then the importer runs.
     """
-    if _REIMPORT_LOCK.locked():
-        raise ImportInProgressError()
-    async with _REIMPORT_LOCK:
-        return await asyncio.to_thread(
-            _reimport_sync,
-            project_root,
-            db_path,
-            force,
-            dispositions,
-        )
+    return await asyncio.to_thread(
+        _locked_reimport_sync,
+        project_root,
+        db_path,
+        force,
+        dispositions,
+    )
+
+
+def _locked_reimport_sync(
+    project_root: Path,
+    db_path: Path,
+    force: bool,
+    dispositions: dict[str, OrphanDisposition] | None,
+) -> ReimportResponse:
+    with acquire_import_lock(db_path):
+        return _reimport_sync(project_root, db_path, force, dispositions)
 
 
 def _reimport_sync(
@@ -496,6 +508,20 @@ def _reimport_sync(
     dispositions: dict[str, OrphanDisposition] | None,
 ) -> ReimportResponse:
     started = time.monotonic()
+
+    conn = open_connection(db_path)
+    try:
+        active_rows = conn.execute(
+            """
+            SELECT run_id FROM generation_runs
+            WHERE status IN ('pending', 'running')
+            ORDER BY run_id
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    if active_rows:
+        raise RunsActiveError([str(row["run_id"]) for row in active_rows])
 
     manifest_path = project_root / "fixtures" / "manifest.json"
     manifest = load_manifest(manifest_path)
