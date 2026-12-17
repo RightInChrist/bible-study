@@ -191,7 +191,7 @@ export function CandidateList({
     <div
       className="rank-list"
       data-testid="rank-list"
-      role="list"
+      role={entries.length === 0 ? undefined : "list"}
       onDragOver={entries.length === 0 ? handleDragOver : undefined}
       onDrop={
         entries.length === 0
