@@ -60,6 +60,33 @@ Claude Code is already authenticated as on the local machine. The
 runner sanity-checks `claude --version` at run-creation time and rejects
 with `claude_cli_unavailable` if the CLI isn't reachable.
 
+## Backing up and restoring
+
+The SQLite database is the only copy of your study work. Backups are
+written with `VACUUM INTO` into the `backups/` folder next to the database
+(`data/backups/` by default), with a name that includes the UTC time,
+reason, and a short random suffix.
+
+```bash
+make backup                       # write a manual backup and print its path
+make restore FILE=data/backups/bible_study-....db
+make nuke-db CONFIRM=1            # back up first, then delete the database
+```
+
+`make restore` refuses while the API is running. It first writes a
+`pre-restore` backup from the live database (which captures commits still
+in the WAL), then removes the stale `-wal`/`-shm` files, copies the chosen
+backup in, and checks `PRAGMA integrity_check`; if the chosen file is bad,
+it restores the `pre-restore` copy instead.
+
+While the API runs, a periodic backup task writes a backup every
+`BACKUP_INTERVAL_SECONDS` when the database or WAL changed, keeping the
+newest `BACKUP_RETENTION_COUNT` plus the newest one per day for 14 days,
+capped by `BACKUP_HARD_CAP`. `pre-reimport` backups keep the newest
+`BACKUP_PRE_REIMPORT_KEEP`; `manual` and `pre-restore` backups are never
+pruned automatically. `make clean` removes build caches but leaves
+`data/*.db*` alone.
+
 ## Repository layout
 
 ```

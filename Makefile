@@ -1,4 +1,4 @@
-.PHONY: install dev dev-api dev-web test test-api test-web build-web build-static import migrate clean seed-evals
+.PHONY: install dev dev-api dev-web test test-api test-web build-web build-static import migrate clean seed-evals backup restore nuke-db
 
 PYTHON ?= .venv/bin/python
 PIP    ?= .venv/bin/pip
@@ -58,7 +58,15 @@ seed-evals:
 		(echo "evals service at http://localhost:4002 is not reachable; start it before seeding" && exit 1)
 	$(PYTHON) ~/github/pagehub-io/platform/evals/seeds/bible_study_idempotent_import.py
 
+backup:
+	$(PYTHON) -m scripts.backup_db
+
+restore:
+	$(PYTHON) -m scripts.restore_backup "$(FILE)"
+
+nuke-db:
+	$(PYTHON) -m scripts.nuke_db --confirm "$(CONFIRM)"
+
 clean:
-	rm -rf data/*.db data/*.db-wal data/*.db-shm
 	rm -rf web/dist web/.vite
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
