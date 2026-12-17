@@ -17,11 +17,10 @@
  * rank UI) are stripped at static build time.
  */
 import { useSentenceCandidates } from "../api/hooks";
-import type {
-  CandidateResponse,
-  FirstCenturyJewishCandidate,
-} from "../api/types";
+import type { CandidateResponse } from "../api/types";
+import { parseStructured } from "../candidates/parseStructured";
 import { SourcesSeen } from "./SourcesSeen";
+import { StructuredCandidate } from "./StructuredCandidate";
 
 interface Props {
   sentenceId: string;
@@ -51,28 +50,9 @@ export function CandidateList({ sentenceId }: Props) {
   );
 }
 
-function tryParseStructured(
-  text: string,
-): FirstCenturyJewishCandidate | null {
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      "english" in parsed &&
-      typeof (parsed as { english: unknown }).english === "string"
-    ) {
-      return parsed as FirstCenturyJewishCandidate;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 function CandidateRow({ candidate }: { candidate: CandidateResponse }) {
   const provenance = `claude · ${candidate.style_prompt_version} · ${candidate.source_set_id} · ${candidate.model} · ${candidate.generated_at}`;
-  const structured = tryParseStructured(candidate.candidate_text);
+  const structured = parseStructured(candidate.candidate_text);
   return (
     <div className="candidate-list__row" data-testid="candidate-row">
       {structured ? (
@@ -92,83 +72,6 @@ function CandidateRow({ candidate }: { candidate: CandidateResponse }) {
           {" "}· {candidate.model} · {candidate.generated_at}
         </span>
       </div>
-    </div>
-  );
-}
-
-function StructuredCandidate({
-  candidate,
-}: {
-  candidate: FirstCenturyJewishCandidate;
-}) {
-  return (
-    <div
-      className="candidate-list__structured"
-      data-testid="candidate-structured"
-    >
-      <div className="candidate-list__english">{candidate.english}</div>
-      {candidate.underlying_hypothesis ? (
-        <Section
-          label="Underlying-language hypothesis"
-          testId="candidate-structured__underlying"
-        >
-          {candidate.underlying_hypothesis}
-        </Section>
-      ) : null}
-      {candidate.cultural_notes ? (
-        <Section label="Cultural notes" testId="candidate-structured__cultural">
-          {candidate.cultural_notes}
-        </Section>
-      ) : null}
-      {candidate.intertexts && candidate.intertexts.length > 0 ? (
-        <Section label="Intertexts" testId="candidate-structured__intertexts">
-          <ul>
-            {candidate.intertexts.map((it, i) => (
-              <li key={i}>
-                {it.reference ? <strong>{it.reference}</strong> : null}
-                {it.type ? ` (${it.type})` : null}
-                {it.note ? ` — ${it.note}` : null}
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-      {candidate.audience ? (
-        <Section label="Audience" testId="candidate-structured__audience">
-          {candidate.audience}
-        </Section>
-      ) : null}
-      {candidate.pragmatic_act ? (
-        <Section
-          label="Pragmatic act"
-          testId="candidate-structured__pragmatic"
-        >
-          {candidate.pragmatic_act}
-        </Section>
-      ) : null}
-      {candidate.confidence ? (
-        <Section
-          label="Confidence"
-          testId="candidate-structured__confidence"
-        >
-          {candidate.confidence}
-        </Section>
-      ) : null}
-    </div>
-  );
-}
-
-interface SectionProps {
-  label: string;
-  testId: string;
-  children: React.ReactNode;
-}
-
-function Section({ label, testId, children }: SectionProps) {
-  return (
-    <div className="candidate-list__section" data-testid={testId}>
-      <div className="candidate-list__section-label">{label}</div>
-      <div className="candidate-list__section-body">{children}</div>
     </div>
   );
 }
