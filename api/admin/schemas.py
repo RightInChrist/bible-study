@@ -147,6 +147,7 @@ class ReimportResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    backup_path: str | None = None
     fixture_version: str
     files_imported: int
     sentences_built: int

@@ -32,6 +32,8 @@ from api.admin.schemas import (
     OrphanSummary,
     ReimportResponse,
 )
+from api.db import backup as backup_module
+from api.db import backup_retention as backup_retention_module
 from api.db.connection import open_connection
 from api.errors import DomainError
 from api.gsv.service import (
@@ -79,6 +81,17 @@ class ImportInProgressError(DomainError):
 
     def __init__(self) -> None:
         super().__init__("An import is already running.")
+
+
+class BackupFailedError(DomainError):
+    status_code = 503
+    code = "backup_failed"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(
+            "Pre-reimport backup failed; reimport aborted and nothing was changed. "
+            f"{message}",
+        )
 
 
 class BuildInProgressError(DomainError):
@@ -503,6 +516,25 @@ def _reimport_sync(
             )
             raise OrphansDetectedError(summary)
 
+    backup_path: Path | None = None
+    conn = open_connection(db_path)
+    try:
+        dependent_work = backup_module.has_dependent_work(conn)
+    finally:
+        conn.close()
+    if dependent_work:
+        try:
+            backup_path = backup_module.backup_now(db_path, "pre-reimport")
+        except Exception as exc:
+            raise BackupFailedError(str(exc)) from exc
+        try:
+            backup_retention_module.prune_backups(db_path)
+        except Exception as exc:
+            _logger.error(
+                "backup.prune_failed",
+                extra={"reason": "pre-reimport", "error": str(exc)},
+            )
+
     if force and dispositions:
         # Apply dispositions inside a separate transaction so the
         # importer's BEGIN IMMEDIATE can run cleanly. Compute the summary
@@ -542,6 +574,7 @@ def _reimport_sync(
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
     return ReimportResponse(
+        backup_path=str(backup_path) if backup_path is not None else None,
         fixture_version=result.fixture_version,
         files_imported=result.files_imported,
         sentences_built=result.sentences_built,

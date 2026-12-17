@@ -24,6 +24,7 @@ from api.chapters.routes import router as chapters_router
 from api.claude.worktree import sweep_stale_worktrees
 from api.errors import DomainError
 from api.gsv.routes import router as gsv_router
+from api.lifespan import app_lifespan
 from api.middleware import CsrfMiddleware, HostAllowlistMiddleware
 from api.rankings.routes import router as rankings_router
 from api.red_letter.routes import router as red_letter_router
@@ -35,6 +36,7 @@ from api.settings import get_commit_hash, get_settings
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
+        lifespan=app_lifespan,
         title="bible-study",
         version="0.0.1",
         description="Local Bible study tool — Matthew, sentence-aligned. "
