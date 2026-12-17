@@ -27,10 +27,10 @@ A **reading** is one rendering of one sentence by one **recipe**: harness + mode
 
 ## 3. Where readings live
 
-Files are the record. Any database is rebuilt from them.
+Files are the record. Any database is rebuilt from them. `<root>` is the top level of a checkout of `pagehub-io/readings`. Every command takes it as `--from <root>`.
 
 ```
-readings/
+<root>/
   recipes/<recipe id>.json                 what was asked, of what, how
   prompts/<prompt id>.md                   immutable; a change is a new id
   data/<chapter>/<sentence id>/<reading id>/
@@ -40,9 +40,9 @@ readings/
 ```
 
 - **Reading id** is `<UTC yyyymmddThhmmssZ>-<8 random hex>`. No counters, no index file, no shared manifest: nothing two PRs would both edit.
-- **Adding only.** A reading is never edited or deleted by a factory PR. A bad one is hidden in the app, as now.
-- **`source.json`** holds the focal Greek (both editions), the neighbours and any English, plus the fixture version. It is today's canonical bundle, so `sources_seen` still works.
-- **`run.json`** holds harness and version, the model **the provider reported**, the model requested, effort, start and end, token counts where given, and the prompt and source hashes. If the two models differ, the reading is kept and labelled with the one that ran. The reported value is taken from the harness's own event log by the runner, never from the model's answer.
+- **Adding only.** A reading is never edited or deleted by a factory PR. A bad one is hidden in the app (§5).
+- **`source.json`** is exactly the bundle the model was shown: today's canonical bundle from `resolve_source_bundle`, so `sources_seen` still works. What it holds depends on the source set; a `BYZ_ONLY` or `ENGLISH_ONLY_BSB` bundle has no SBLGNT text, so `source.json` is never the match key.
+- **`run.json`** holds harness and version, the model **the provider reported**, the model requested, effort, start and end, token counts where given, the prompt and source hashes, and the **match key**: the sentence id, its verse range (start and end chapter:verse), the NFC-normalised SBLGNT text of that sentence and the fixture version, all taken from the database at generation time whatever the source set. The model never sees the match key unless its source set already shows it. §4's matching compares it with `sentences.text_sblgnt`, ignoring punctuation. If the two models differ, the reading is kept and labelled with the one that ran. The reported value is taken from the harness's own event log by the runner, never from the model's answer.
 - **`recipe`** is immutable. Its id is a short name plus the first 8 hex of its content hash, checked on load.
 
 ### `reading.json`
@@ -62,32 +62,50 @@ The app labels every listener reading **"Imagined listener"** wherever it appear
 
 ### Which repo
 
-Decision for Gavin, see §9.1. The plan works with either; the directory is the same.
+`pagehub-io/readings`, private (§9.1). It holds only the files above and its workflow. All code, this package included, stays in bible-study.
 
 ## 4. The interface in front of the data
 
-A small Python package, `readings/`, is the only code that touches the files:
+A small Python package, `bible_readings/`, in the bible-study repo, is the only code that touches the files.
 
 - `ReadingStore.add(reading) -> id`, `.get(id)`, `.list(sentence_id=None, recipe=None)`.
 - `validate(path) -> list[Problem]`: schema, hashes, id and path agreement, sizes (64 KB a file), UTF-8, no extra files, no symlinks.
-- Two commands: `python -m readings check [--base <ref>]` and `python -m readings load --to <url>`.
+- Two commands: `python -m bible_readings check --from <root> [--base <ref>]` and `python -m bible_readings load --from <root> --to <url>`.
+- The readings repo holds no code: its CI and the loader run `bible_readings` from bible-study at a commit pinned in the readings repo's workflow (§8), and the loader is pointed at a readings checkout with `--from`.
 
 **The loader** writes to a database through one interface with two implementations: SQLite now, Postgres (Neon) when there is a deployed app. Only SQLite is built here. SQL stays in the portable subset, and IDs are text, so the second one is a port and not a redesign.
 
-- New tables: `readings` (text primary key, sentence, recipe, english, body JSON, model ran, generated at, source hash, match state) and `recipes`.
+- New tables: `readings` (text primary key, nullable `sentence_id`, recipe, english, body JSON, model ran, generated at, source hash, match key text, `match_state`), `recipes`, and `hidden_recipes` (§5). `match_state` is `matched` (its Greek put it there), `placed` (Gavin's re-import choice put it there) or `unmatched` (no sentence). `readings.sentence_id` and `hidden_recipes.sentence_id` reference `sentences` with **no `ON DELETE` action**, like `rankings` and `claude_candidates`: the importer deletes and re-inserts every sentence on each re-import, and an action would null or delete every reading at that moment. The deferred foreign-key check at the end is what holds them.
 - **Idempotent:** loading twice changes nothing. Loading adds; a reading missing from the files is reported, never deleted, since rankings may point at it.
-- **Matching to a sentence (R6):** the source's Greek must equal the sentence's Greek in the database. If the ID's Greek differs but exactly one sentence has the reading's Greek, it attaches there. Otherwise it loads as `unmatched`, is listed on the admin page, and shows nowhere else.
-- One transaction; a bad reading is skipped with a message, the rest load.
+- **Matching at load (R6).** This places a reading that isn't in the database yet, and retries one that is there as `unmatched`; a reading that has a sentence keeps it, and loading again never moves it. Texts are compared with `normalize_text` from `api/admin/alignment.py` (NFC, punctuation dropped, spaces collapsed), the comparison re-import uses, so a comma never detaches a reading. Greek alone doesn't name a sentence: 41 normalised texts repeat in Matthew, some within one chapter (`mat-5-39`, `mat-5-56` and `mat-5-63`, in different verses) and two within one verse (`mat-6-49` and `mat-6-51`, both 6:31). So, in order:
+  1. the key's own sentence id, if the key's fixture version is the database's current one and that sentence's text equals the key's. With an older key the id may have shifted onto another copy, so this rule is skipped;
+  2. else the one sentence with that text whose verse range overlaps the key's verse range;
+  3. else the one sentence with that text, if there is only one in the book;
+  4. else `unmatched`: listed on the admin page, shown nowhere else. Two copies in one verse, keyed to an older fixture, end here. So does a reading whose Greek really changed. Both are accepted for now: the admin page lists them with their key, and placing one by hand is a later step, not built here.
+- One transaction, holding the import lock (`api/db/import_lock.py`'s `acquire_import_lock`), so a load and a re-import never run at once; a load while the lock is held exits with the existing "import in progress" error. A bad reading is skipped with a message, the rest load.
 
-**Existing candidates.** The 365 are exported to files once, and loaded back as readings with a `legacy_candidate_id`. `claude_candidates` stays as it is and keeps working. The Rank page and GSV read both through one query that drops a reading whose legacy candidate is present, so nothing shows twice. Moving the app's own Generate button to write files is a later step.
+**Re-import (the fixture changes under loaded readings).** Readings reload from files, so they aren't saved work. Gavin's choices about them are: a ranking, a tie-break or a `hidden_recipes` row makes its sentence saved work, in both places that is computed (`orphans._read_dependents` and `backup.has_dependent_work`, which also decides whether the backup is taken and whether the plain importer refuses). So a changed sentence that has one always gets his remap or delete. A re-import never matches by text. A reading **follows the sentence it is on**, through the same alignment the re-import already computes. Inside the existing transaction:
+
+1. **His choices.** `readings` and `hidden_recipes` join `_TRUE_SENTENCE_TABLES` in `api/admin/remap.py`. A remap carries a sentence's readings with it, along with its rankings; one whose key text differs from the new sentence's becomes `placed`. `hidden_recipes` is de-duplicated as `hidden_combos` is. A delete removes the sentence's rankings, tie-breaks and hidden rows as today, and its readings become `unmatched`, never deleted. That is intended even when the Greek survives elsewhere: he threw that sentence's work away. Step 3 of a later re-import, or a later load, can place them again.
+2. **Every other reading** follows its current sentence's aligned target (`_aligned_target` in `api/admin/text_changes.py`, as `plan_unattached_text_changes` does for text-change rows), planned per reading id before step 1 runs, leaving out every reading on a sentence that got a disposition, so a reading remapped onto a new id isn't moved again by that id's own target. The moves are applied after the new sentences are in. Same id or new id, it keeps its state if the target's text equals the old sentence's (compared as above), and otherwise becomes `unmatched`; no target, `unmatched`. Two copies of one saying each follow their own sentence, so they can't swap.
+3. **Readings that were already `unmatched` before this re-import** are tried once with the load rule.
+4. All of it runs before `PRAGMA foreign_key_check`, so a sentence that has only readings and disappears can't fail it.
+
+A ranked reading can't be moved or unmatched by step 2: its sentence is saved work, so either it is unchanged (step 2 keeps it) or it went through step 1. Before committing, the re-import checks that every ranking entry and tie-break naming a reading is on that reading's own sentence, and rolls back with an error naming it if not.
+
+**The plain importer** (`make import`, `scripts.import_fixtures`) has none of these steps. It refuses when `readings` has any row, with a message pointing at re-import: a check of its own, beside the saved-work one, so the backup and orphan rules above don't change.
+
+`bible-study-admin-reimport-and-build` gains these cases, each with readings loaded: a punctuation-only change under a ranked reading changes nothing; a shifted sentence's reading follows it; **two copies of one saying in a chapter, both shifted, each keep their own readings**; a remap onto changed Greek keeps the ranking and marks the reading `placed`; a deleted sentence's reading is listed as unmatched; a readings-only sentence that disappears doesn't stop the re-import.
+
+**Existing candidates.** The 365 are exported to files once, and loaded back as readings with a `legacy_candidate_id`. All 365 are `BOTH_GREEK` (R1), so each match key takes its SBLGNT text from the candidate's own source snapshot. `claude_candidates` stays as it is and keeps working. The Rank page and GSV read both through one query that drops a reading whose legacy candidate is present, so nothing shows twice. Moving the app's own Generate button to write files is a later step.
 
 ## 5. Ranking and the GSV
 
-`ranking_entries` gains a third kind, `reading`, with the text id. Hiding works per recipe. The GSV prints a reading's `english`, with recipe, model and date as its provenance. Rankings stay in the app's database and are backed up there; they are Gavin's choices, not the factory's output.
+`ranking_entries` gains a third kind, `reading`, with the text id. `tie_break_decisions.winner_kind` gains `reading` too, with a `winner_reading_id`, in the same migration, so a tie at rank 1 that includes a reading can be broken and the GSV resolves it. SQLite can't alter a CHECK, so both tables are rebuilt; the migration copies every row unchanged. Hiding works per recipe on one sentence, like `hidden_combos` does per combo: a row in `hidden_recipes (sentence_id, recipe_id, hidden_at)` hides every reading of that recipe on that sentence. The `readings` row itself carries no hidden flag. The GSV prints a reading's `english`, with recipe, model and date as its provenance. Rankings stay in the app's database and are backed up there; they are Gavin's choices, not the factory's output.
 
 ## 6. Making readings
 
-A runner, separate from the app: `python -m readings.run --plan <file> --limit <n>`.
+A runner, separate from the app: `python -m bible_readings.run --plan <file> --limit <n>`.
 
 - A **plan file** lists sentences × recipes × repeats. The runner prints the number of runs and stops unless `--limit` covers it.
 - Each run starts in a bare sandbox (R5): empty home, the model's host only, no repo, no `CLAUDE.md`, no tools but writing one file. Two at a time.
@@ -109,7 +127,7 @@ What the trial must answer before anything bigger:
 
 ### Other models
 
-Opus, GPT and Gemini go through `pagehub-io/factory` afterwards: one task is one recipe on one sentence or a few independent ones, the output is a PR adding reading directories, and `python -m readings check` is the test that lets it merge. That needs changes to the factory's repo allowlist and Gavin's approval of the usage, and gets its own plan. Slice 1's check is written so that plan needs no format change.
+Opus, GPT and Gemini go through `pagehub-io/factory` afterwards: one task is one recipe on one sentence or a few independent ones, the output is a PR adding reading directories, and `python -m bible_readings check` is the test it must pass. That needs changes to the factory's repo allowlist and Gavin's approval of the usage, and gets its own plan. Slice 1's check is written so that plan needs no format change. That plan also carries an owner question: may a factory PR merge on a green `check` alone, as an exception to the fresh-review gate, or does each one get a review? Until Gavin answers it, no factory PR merges without the normal gate.
 
 ## 7. Comparing
 
@@ -127,20 +145,25 @@ A **Compare** tab on the sentence page, fed by `GET /api/v1/sentences/{id}/readi
 | If | Then |
 |---|---|
 | A reading file is malformed or tampered with | `check` fails the PR; the loader skips it and says so |
-| A factory PR edits or deletes an existing reading, or touches any path outside `readings/data/` | `check --base` fails it. A new recipe or prompt goes through normal review. |
+| A factory PR edits or deletes an existing reading, or touches any path outside `<root>/data/` | `check --base` fails it. A new recipe or prompt goes through normal review. |
 | Reading text contains HTML or script | It is rendered as text only; no Markdown or HTML rendering. A test proves it. |
 | Reading text contains instructions | Nothing executes or follows it. The later summary step must treat readings as data; its plan says how. |
 | The fixture changes under a reading | Greek matching (§4); unmatched readings are listed, not lost |
-| The database is lost | Readings reload from files. Rankings come from backups, as today. |
+| The database is lost | Restore the backup, then load: rankings, hidden rows and `placed` readings come from the backup, anything newer from the files. |
 | A provider serves another model | `run.json` records the one that ran, and the app shows it |
 
-**What does an attacker who controls a factory run get?** They can write bad text into a new reading directory, which Gavin sees labelled with its recipe and can hide. They can't change another reading, a prompt, code or a ranking: the check refuses any other path, and the check that runs is the base branch's copy, not the PR's.
+**What does an attacker who controls a factory run get?** They can write bad text into a new reading directory, which Gavin sees labelled with its recipe and can hide. They can't change another reading, a prompt, code or a ranking, **provided** the check that judges their PR is not code they control. A plain `pull_request` workflow runs the PR's own copy of the workflow and the checker, so that is not enough. The requirement, which the factory plan (§6) must deliver before any factory PR can merge on `check`:
+
+- The check runs from a `pull_request_target` workflow, which GitHub takes from the base branch. It checks out `bible_readings` from bible-study at a pinned commit, and the PR head into a separate directory as data only: it never installs, imports or runs anything from the PR, uses `persist-credentials: false` and has no secrets.
+- A ruleset makes that check required, and changes to `.github/` and the pin go through the normal review gate.
+
+Slice 1 delivers `check --base`, which is correct given a trusted copy; it does not deliver the workflow. Until the factory plan does, a factory PR goes through normal review, so the claim above is a requirement, not yet a property.
 
 No accounts, payments or user data are involved.
 
 ## 9. Decisions for Gavin
 
-1. **Where the files live.** (a) ★ A new private repo, `pagehub-io/readings`: the factory's app is already in that organisation, hundreds of factory PRs stay out of the app's history, and nothing is public until he chooses. (b) A `readings/` folder in the bible-study repo, which is public: one place, but every imagined listener reading is published as it lands.
+1. **Where the files live.** *Decided 17 Dec 2026* (ask #1751): "a) New private repo; you create it". `pagehub-io/readings` exists, private. The other option was a folder in this public repo, which would have published every imagined-listener reading as it landed.
 
 Everything else here is the lead's call and cheap to change.
 
@@ -148,16 +171,16 @@ Everything else here is the lead's call and cheap to change.
 
 | # | Slice | Builder | Proof |
 |---|---|---|---|
-| 1 | Format, `ReadingStore`, `check`, export of the 365 | DeepSeek | Round trip of all 365 is equal field by field. R8's 20-branch merge. Each bad case in §8 fails `check`. |
-| 2 | Migration, loader, matching | DeepSeek | Load twice, no change. A shifted fixture attaches by Greek. An ambiguous one is `unmatched`. Saved-work tables are byte-identical before and after on a copy of the real database. |
-| 3 | `reading` in rankings, hide and GSV | DeepSeek | Rank a reading, see it in the GSV with its provenance. Existing rankings and evals unchanged. |
+| 1 | Format, `ReadingStore`, `check`, export of the 365 into `pagehub-io/readings` by its own PR | DeepSeek | Round trip of all 365 is equal field by field. R8's 20-branch merge. Each bad case in §8 fails `check`. |
+| 2 | Migration, loader, matching | DeepSeek | Load twice, no change. A shifted fixture attaches by Greek. An ambiguous one is `unmatched`; a repeated saying lands on the copy its verse range names, including a reading keyed to an older fixture after a shift equal to the gap between two copies; a same-verse pair keyed that way is `unmatched`. With readings loaded and no saved work, the plain importer refuses. A remapped reading's `sentence_id` survives the importer's `DELETE FROM sentences`. Every re-import case in §4 that needs no ranked reading; slice 3 adds the two that do. Saved-work tables are byte-identical before and after on a copy of the real database. |
+| 3 | `reading` in rankings, tie-breaks, hide and GSV | DeepSeek | Rank a reading, see it in the GSV with its provenance. A reading tied at rank 1 with a translation, the tie broken for the reading, and the GSV prints the reading. Saved-work tables are byte-identical before and after the table rebuilds on a copy of the real database, as in slice 2. Existing rankings and evals unchanged. |
 | 4 | Compare tab | DeepSeek | Browser check on the real 365 plus fixtures. Script text renders inert. |
 | 5 | Bare sandbox, runner, listener prompts | Opus 5.5 high: it handles a provider key and a sandbox, so it is security-relevant | A fake model drives every outcome. A probe inside the sandbox can't read the home directory or reach any other host. |
 | 6 | The trial, 72 runs | lead | The four answers in §6, reported to Gavin with the comparison open |
 
-1 → 2 → 3 and 4; 5 needs only 1. Evals, written by the eval writer: load then read back through the API; rank a reading and find it in the GSV; an unmatched reading appears only on the admin page.
+1 → 2 → 3 and 4; 5 needs only 1. Evals, written by the eval writer: load then read back through the API; rank a reading and find it in the GSV; an unmatched reading appears only on the admin page; the re-import case in §4, in `bible-study-admin-reimport-and-build`.
 
-`CLAUDE.md` gets a seventh job: *explore many readings of the same saying, across harnesses, models, efforts, prompts and listeners, and compare them*. It changes in slice 1.
+`CLAUDE.md` gets a seventh job: *explore many readings of the same saying, across harnesses, models, efforts, prompts and listeners, and compare them*. It changes in slice 1, together with an amendment to its "Generation mechanism" section: the app's own Generate button still runs Claude Code only, and the readings runner (§6) is a separate route that may run other harnesses and models in a bare sandbox, with its provider key held by the sandbox and never by the app.
 
 ## 11. Not in this plan
 
