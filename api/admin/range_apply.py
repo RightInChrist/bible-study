@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 
 from api.admin.alignment import RangeBounds
 from api.admin.dispositions import DispositionPlan
-from api.admin.orphans import BoundsRewrite, OrphanSet
+from api.admin.orphans import BoundsRewrite, FixtureStage, OrphanSet
+from api.admin.reimport_errors import RangeReattachConflictError
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ def apply_bound_mapping(
                 UPDATE red_letter_source_ranges
                 SET start_sentence_id = ?, start_word_offset = ?,
                     end_sentence_id = ?, end_word_offset = ?
-                WHERE source_range_id = ? AND retired_at IS NOT NULL
+                WHERE source_range_id = ?
                 """,
                 (
                     new.start_sentence_id,
@@ -150,6 +151,7 @@ def apply_range_dispositions(
     conn: sqlite3.Connection,
     orphan_set: OrphanSet,
     plan: DispositionPlan,
+    stage: FixtureStage,
 ) -> None:
     by_key = {orphan.range_key: orphan for orphan in orphan_set.orphan_ranges}
     now = _utc_now()
@@ -182,27 +184,53 @@ def apply_range_dispositions(
             )
         elif disposition.action == "reattach":
             assert disposition.to_range_key is not None
+            target_key = disposition.to_range_key
             target_row = conn.execute(
                 "SELECT source_range_id FROM red_letter_source_ranges "
                 "WHERE range_key = ?",
-                (disposition.to_range_key,),
+                (target_key,),
             ).fetchone()
             if target_row is None:
-                continue
-            target_id = int(target_row[0])
+                bounds = stage.range_bounds.get(target_key)
+                if bounds is None:
+                    raise RangeReattachConflictError(
+                        f"reattach target range {target_key!r} is not in the "
+                        "new fixture",
+                        details={
+                            "range_key": range_key,
+                            "to_range_key": target_key,
+                        },
+                    )
+                cursor = conn.execute(
+                    """
+                    INSERT INTO red_letter_source_ranges (
+                        start_sentence_id, start_word_offset,
+                        end_sentence_id, end_word_offset,
+                        origin, note, imported_at, range_key
+                    ) VALUES (?, ?, ?, ?, 'manual', NULL, '', ?)
+                    """,
+                    (
+                        bounds.start_sentence_id,
+                        bounds.start_word_offset,
+                        bounds.end_sentence_id,
+                        bounds.end_word_offset,
+                        target_key,
+                    ),
+                )
+                target_id = int(cursor.lastrowid)
+            else:
+                target_id = int(target_row[0])
             chain = conn.execute(
                 "SELECT 1 FROM red_letter_overlays WHERE source_range_id = ? LIMIT 1",
                 (target_id,),
             ).fetchone()
             if chain is not None or target_id == source_id:
-                from api.admin.reimport_errors import RangeReattachConflictError
-
                 raise RangeReattachConflictError(
-                    f"reattach target range {disposition.to_range_key!r} "
+                    f"reattach target range {target_key!r} "
                     "already has an overlay chain",
                     details={
                         "range_key": range_key,
-                        "to_range_key": disposition.to_range_key,
+                        "to_range_key": target_key,
                         "target_source_range_id": target_id,
                     },
                 )

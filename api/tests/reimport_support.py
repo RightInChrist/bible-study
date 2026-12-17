@@ -328,6 +328,80 @@ def seed_completed_run_item(
         conn.close()
 
 
+def seed_source_range(
+    db_path: Path,
+    *,
+    range_key: str,
+    start_sentence_id: str,
+    start_word_offset: int,
+    end_sentence_id: str,
+    end_word_offset: int,
+    origin: str = "manual",
+    note: str | None = None,
+    imported_at: str = "2026-05-01T00:00:00Z",
+) -> int:
+    conn = sqlite3.connect(db_path)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO red_letter_source_ranges (
+                start_sentence_id, start_word_offset, end_sentence_id,
+                end_word_offset, origin, note, imported_at, range_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                start_sentence_id,
+                start_word_offset,
+                end_sentence_id,
+                end_word_offset,
+                origin,
+                note,
+                imported_at,
+                range_key,
+            ),
+        )
+        source_range_id = int(cur.lastrowid or 0)
+        conn.commit()
+        return source_range_id
+    finally:
+        conn.close()
+
+
+def seed_sentence_text_change(
+    db_path: Path,
+    *,
+    sentence_id: str,
+    kind: str = "cosmetic",
+    old_text: str = "old greek",
+    new_text: str = "new greek",
+    fixture_version: str = "fix-test",
+    recorded_at: str = "2026-05-01T00:00:00Z",
+) -> int:
+    conn = sqlite3.connect(db_path)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO sentence_text_changes (
+                sentence_id, kind, old_text, new_text, fixture_version,
+                recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sentence_id,
+                kind,
+                old_text,
+                new_text,
+                fixture_version,
+                recorded_at,
+            ),
+        )
+        change_id = int(cur.lastrowid or 0)
+        conn.commit()
+        return change_id
+    finally:
+        conn.close()
+
+
 def seed_overlay(
     db_path: Path,
     *,

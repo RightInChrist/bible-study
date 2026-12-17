@@ -48,27 +48,29 @@ def _range_disposition(value: object) -> RangeDisposition:
 
 
 def _validate_reattach(
-    conn: sqlite3.Connection, range_key: str, target_key: str
+    conn: sqlite3.Connection,
+    range_key: str,
+    target_key: str,
+    *,
+    fixture_keys: set[str],
 ) -> None:
-    source = conn.execute(
-        "SELECT source_range_id FROM red_letter_source_ranges WHERE range_key = ?",
-        (range_key,),
-    ).fetchone()
+    if target_key == range_key:
+        raise RangeReattachConflictError(
+            "reattach target is the same source range",
+            details={"range_key": range_key, "to_range_key": target_key},
+        )
+    if target_key not in fixture_keys:
+        raise RangeReattachConflictError(
+            f"reattach target range {target_key!r} is not in the new fixture",
+            details={"range_key": range_key, "to_range_key": target_key},
+        )
     target = conn.execute(
         "SELECT source_range_id FROM red_letter_source_ranges WHERE range_key = ?",
         (target_key,),
     ).fetchone()
     if target is None:
-        raise RangeReattachConflictError(
-            f"reattach target range {target_key!r} does not exist",
-            details={"range_key": range_key, "to_range_key": target_key},
-        )
+        return
     target_id = int(target[0])
-    if source is not None and int(source[0]) == target_id:
-        raise RangeReattachConflictError(
-            "reattach target is the same source range",
-            details={"range_key": range_key, "to_range_key": target_key},
-        )
     chain = conn.execute(
         "SELECT 1 FROM red_letter_overlays WHERE source_range_id = ? LIMIT 1",
         (target_id,),
@@ -136,6 +138,8 @@ def validate_and_plan(
             )
         remap[orphan.sentence_id_old] = target
 
+    fixture_keys = set(stage.range_bounds)
+    reattach_sources: dict[str, list[str]] = {}
     checked_ranges: dict[str, RangeDisposition] = {}
     for orphan in orphan_set.orphan_ranges:
         disposition = _range_disposition(raw_range[orphan.range_key])
@@ -156,8 +160,28 @@ def validate_and_plan(
             )
         if disposition.action == "reattach":
             assert disposition.to_range_key is not None
-            _validate_reattach(conn, orphan.range_key, disposition.to_range_key)
+            _validate_reattach(
+                conn,
+                orphan.range_key,
+                disposition.to_range_key,
+                fixture_keys=fixture_keys,
+            )
+            reattach_sources.setdefault(
+                disposition.to_range_key, []
+            ).append(orphan.range_key)
         checked_ranges[orphan.range_key] = disposition
+
+    for target_key, sources in sorted(reattach_sources.items()):
+        if len(sources) > 1:
+            ordered_sources = sorted(sources)
+            raise RangeReattachConflictError(
+                f"reattach target range {target_key!r} is named by more than "
+                f"one range: {', '.join(ordered_sources)}",
+                details={
+                    "to_range_key": target_key,
+                    "range_keys": ordered_sources,
+                },
+            )
 
     return DispositionPlan(
         remap=remap,

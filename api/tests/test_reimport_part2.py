@@ -39,6 +39,8 @@ from api.tests.reimport_support import (
     seed_overlay,
     seed_ranking,
     seed_ranking_entry,
+    seed_sentence_text_change,
+    seed_source_range,
     seed_tie_break,
     sentence_id_for_verse,
     word_count,
@@ -1077,3 +1079,391 @@ def test_raw_import_fixtures_refuses_dependent_work(db_path: Path, project_root:
     with pytest.raises(importer_runner.FixtureImportError) as excinfo:
         importer_runner.import_fixtures(project_root=project_root, db_path=db_path)
     assert excinfo.value.code == "dependent_work_present"
+
+
+
+def test_reattach_renamed_key_with_shifted_chain_moves_to_new_range(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    old_range_id = range_id(p12_imported_db, "come-to-me")
+    old_end_offset = word_count(p12_imported_db, "mat-13-9")
+    seed_overlay(
+        p12_imported_db,
+        overlay_id=1101,
+        parent_overlay_id=None,
+        source_range_id=old_range_id,
+        operation="create",
+        bounds=("mat-13-3", 1, "mat-13-9", old_end_offset),
+        rejected=False,
+        version=1,
+    )
+    effective_before = _effective_count(p12_imported_db)
+
+    payload = red_letter_fixture_payload(project_root)
+    for entry in payload["ranges"]:
+        if entry["key"] == "come-to-me":
+            entry["key"] = "come-to-me-renamed"
+    rewrite_red_letter_fixture(project_root, payload)
+
+    summary = _detect(admin_client, writable_headers)
+    assert [
+        (r["range_key"], r["reason"]) for r in summary["orphan_ranges"]
+    ] == [("come-to-me", "source_range_removed")]
+
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        range_dispositions={
+            "come-to-me": {
+                "action": "reattach",
+                "to_range_key": "come-to-me-renamed",
+            },
+        },
+    )
+    assert status == 200, body
+    assert body["red_letter_effective_before"] == effective_before
+    assert body["red_letter_effective_after"] == effective_before
+
+    new_range_id = range_id(p12_imported_db, "come-to-me-renamed")
+    assert fetch_all(
+        p12_imported_db,
+        "SELECT range_key FROM red_letter_source_ranges WHERE range_key = 'come-to-me'",
+    ) == []
+    assert fetch_all(
+        p12_imported_db,
+        """
+        SELECT o.source_range_id, r.range_key, o.start_sentence_id,
+               o.start_word_offset, o.end_sentence_id, o.end_word_offset
+        FROM red_letter_overlays o
+        JOIN red_letter_source_ranges r
+          ON r.source_range_id = o.source_range_id
+        WHERE o.overlay_id = 1101
+        """,
+    ) == [
+        (
+            new_range_id,
+            "come-to-me-renamed",
+            "mat-13-2",
+            1,
+            "mat-13-8",
+            word_count(p12_imported_db, "mat-13-8"),
+        )
+    ]
+    assert _effective_count(p12_imported_db) == effective_before
+
+    conn = open_connection(p12_imported_db)
+    try:
+        second_set = compute_orphan_set(conn, project_root)
+    finally:
+        conn.close()
+    assert second_set.total == 0
+    assert second_set.orphan_ranges == ()
+    assert second_set.overlay_bounds_rewritten == ()
+    status, body = _post(admin_client, writable_headers, {"force": False})
+    assert status == 200, body
+    assert body["overlay_bounds_rewritten"] == []
+
+
+def test_reattach_refuses_target_not_in_new_fixture(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    come_id = range_id(p12_imported_db, "come-to-me")
+    start_sid, end_sid = fetch_all(
+        p12_imported_db,
+        """
+        SELECT start_sentence_id, end_sentence_id
+        FROM red_letter_source_ranges WHERE source_range_id = ?
+        """,
+        (come_id,),
+    )[0]
+    seed_overlay(
+        p12_imported_db,
+        overlay_id=1201,
+        parent_overlay_id=None,
+        source_range_id=come_id,
+        operation="create",
+        bounds=(
+            str(start_sid),
+            1,
+            str(end_sid),
+            word_count(p12_imported_db, str(end_sid)),
+        ),
+        rejected=False,
+        version=1,
+    )
+    seed_ranking(p12_imported_db, "mat-5-3")
+    payload = red_letter_fixture_payload(project_root)
+    payload["ranges"] = []
+    rewrite_red_letter_fixture(project_root, payload)
+
+    summary = _detect(admin_client, writable_headers)
+    before = full_db_dump(p12_imported_db)
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        range_dispositions={
+            "come-to-me": {
+                "action": "reattach",
+                "to_range_key": "sermon-on-the-mount",
+            },
+        },
+    )
+    assert status == 409, body
+    assert body["code"] == "reattach_conflict"
+    assert body["details"]["to_range_key"] == "sermon-on-the-mount"
+    assert full_db_dump(p12_imported_db) == before
+    assert backup_files(p12_imported_db) == []
+
+
+def test_reattach_refuses_two_ranges_to_same_target(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    come_id = range_id(p12_imported_db, "come-to-me")
+    start_sid, end_sid = fetch_all(
+        p12_imported_db,
+        """
+        SELECT start_sentence_id, end_sentence_id
+        FROM red_letter_source_ranges WHERE source_range_id = ?
+        """,
+        (come_id,),
+    )[0]
+    seed_overlay(
+        p12_imported_db,
+        overlay_id=1202,
+        parent_overlay_id=None,
+        source_range_id=come_id,
+        operation="create",
+        bounds=(
+            str(start_sid),
+            1,
+            str(end_sid),
+            word_count(p12_imported_db, str(end_sid)),
+        ),
+        rejected=False,
+        version=1,
+    )
+    extra_id = seed_source_range(
+        p12_imported_db,
+        range_key="extra-old",
+        start_sentence_id="mat-13-3",
+        start_word_offset=1,
+        end_sentence_id="mat-13-4",
+        end_word_offset=word_count(p12_imported_db, "mat-13-4"),
+    )
+    seed_overlay(
+        p12_imported_db,
+        overlay_id=1203,
+        parent_overlay_id=None,
+        source_range_id=extra_id,
+        operation="create",
+        bounds=(
+            "mat-13-3",
+            1,
+            "mat-13-4",
+            word_count(p12_imported_db, "mat-13-4"),
+        ),
+        rejected=False,
+        version=1,
+    )
+    seed_ranking(p12_imported_db, "mat-5-3")
+    payload = red_letter_fixture_payload(project_root)
+    payload["ranges"] = [payload["ranges"][0]]
+    rewrite_red_letter_fixture(project_root, payload)
+
+    summary = _detect(admin_client, writable_headers)
+    assert {r["range_key"] for r in summary["orphan_ranges"]} == {
+        "come-to-me",
+        "extra-old",
+    }
+    before = full_db_dump(p12_imported_db)
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        range_dispositions={
+            "come-to-me": {
+                "action": "reattach",
+                "to_range_key": "sermon-on-the-mount",
+            },
+            "extra-old": {
+                "action": "reattach",
+                "to_range_key": "sermon-on-the-mount",
+            },
+        },
+    )
+    assert status == 409, body
+    assert body["code"] == "reattach_conflict"
+    assert body["details"]["to_range_key"] == "sermon-on-the-mount"
+    assert body["details"]["range_keys"] == ["come-to-me", "extra-old"]
+    assert full_db_dump(p12_imported_db) == before
+    assert backup_files(p12_imported_db) == []
+
+
+def test_removed_key_reject_maps_shifted_bounds_including_last_sentence(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    old_end_offset = word_count(p12_imported_db, "mat-13-90")
+    source_range_id = seed_source_range(
+        p12_imported_db,
+        range_key="chapter-13-range",
+        start_sentence_id="mat-13-3",
+        start_word_offset=1,
+        end_sentence_id="mat-13-90",
+        end_word_offset=old_end_offset,
+    )
+    seed_overlay(
+        p12_imported_db,
+        overlay_id=1501,
+        parent_overlay_id=None,
+        source_range_id=source_range_id,
+        operation="create",
+        bounds=("mat-13-3", 1, "mat-13-90", old_end_offset),
+        rejected=False,
+        version=1,
+    )
+    summary = _detect(admin_client, writable_headers)
+    assert [
+        (r["range_key"], r["reason"]) for r in summary["orphan_ranges"]
+    ] == [("chapter-13-range", "source_range_removed")]
+
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        range_dispositions={"chapter-13-range": {"action": "reject"}},
+    )
+    assert status == 200, body
+    assert word_count(p12_imported_db, "mat-13-89") == old_end_offset
+    rewrites = [
+        r
+        for r in body["overlay_bounds_rewritten"]
+        if r["row_kind"] == "source_range"
+        and r["source_range_id"] == source_range_id
+    ]
+    assert rewrites == [
+        {
+            "row_kind": "source_range",
+            "overlay_id": None,
+            "source_range_id": source_range_id,
+            "range_key": "chapter-13-range",
+            "old_bounds": {
+                "start_sentence_id": "mat-13-3",
+                "start_word_offset": 1,
+                "end_sentence_id": "mat-13-90",
+                "end_word_offset": old_end_offset,
+            },
+            "new_bounds": {
+                "start_sentence_id": "mat-13-2",
+                "start_word_offset": 1,
+                "end_sentence_id": "mat-13-89",
+                "end_word_offset": old_end_offset,
+            },
+        }
+    ]
+    assert fetch_all(
+        p12_imported_db,
+        """
+        SELECT start_sentence_id, start_word_offset, end_sentence_id,
+               end_word_offset, retired_at IS NOT NULL
+        FROM red_letter_source_ranges WHERE source_range_id = ?
+        """,
+        (source_range_id,),
+    ) == [("mat-13-2", 1, "mat-13-89", old_end_offset, 1)]
+    assert fetch_all(
+        p12_imported_db,
+        "SELECT rejected FROM red_letter_overlays WHERE parent_overlay_id = 1501",
+    ) == [(1,)]
+
+
+def test_unattached_text_change_rows_move_with_alignment(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    change_remapped = seed_sentence_text_change(
+        p12_imported_db,
+        sentence_id="mat-13-79",
+        kind="remap_text_changed",
+        old_text="old79",
+        new_text="new79",
+    )
+    change_resegmented = seed_sentence_text_change(
+        p12_imported_db,
+        sentence_id="mat-13-2",
+        kind="remap_resegmented",
+        old_text="old2",
+        new_text="new2",
+    )
+    conn = open_connection(p12_imported_db)
+    try:
+        orphan_set = compute_orphan_set(conn, project_root)
+    finally:
+        conn.close()
+    assert orphan_set.orphan_sentences == ()
+    assert orphan_set.total == 0
+
+    status, body = _post(admin_client, writable_headers, {"force": False})
+    assert status == 200, body
+    assert fetch_all(
+        p12_imported_db,
+        """
+        SELECT change_id, sentence_id, kind, old_text, new_text
+        FROM sentence_text_changes ORDER BY change_id
+        """,
+    ) == [
+        (change_remapped, "mat-13-78", "remap_text_changed", "old79", "new79"),
+        (change_resegmented, "mat-13-1", "remap_resegmented", "old2", "new2"),
+    ]
+
+
+def test_unattached_text_change_rows_deleted_when_sentence_has_no_target(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    old_sentence_id = sentence_id_for_verse(p12_imported_db, 8, 1)
+    seed_sentence_text_change(
+        p12_imported_db,
+        sentence_id=old_sentence_id,
+        kind="cosmetic",
+        old_text="old8",
+        new_text="new8",
+    )
+    conn = open_connection(p12_imported_db)
+    try:
+        before_set = compute_orphan_set(conn, project_root)
+    finally:
+        conn.close()
+    assert before_set.total == 0
+
+    remove_sblgnt_verse_line(project_root, "8:1 ")
+    conn = open_connection(p12_imported_db)
+    try:
+        after_set = compute_orphan_set(conn, project_root)
+    finally:
+        conn.close()
+    assert after_set.orphan_sentences == ()
+    assert after_set.total == 0
+
+    status, body = _post(admin_client, writable_headers, {"force": False})
+    assert status == 200, body
+    assert fetch_all(
+        p12_imported_db, "SELECT change_id FROM sentence_text_changes"
+    ) == []
+

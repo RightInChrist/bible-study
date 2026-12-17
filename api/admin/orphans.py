@@ -220,13 +220,19 @@ def _read_old_sentences(conn: sqlite3.Connection) -> tuple[SentenceRef, ...]:
     )
 
 
+def align_connection_with_stage(
+    conn: sqlite3.Connection, stage: FixtureStage
+) -> BookAlignment:
+    """Align the live sentence list against a staged new sentence list."""
+    return align_sentences(_read_old_sentences(conn), stage.sentences)
+
+
 def align_connection_with_fixture(
     conn: sqlite3.Connection, project_root: Path
 ) -> BookAlignment:
     """Align the live sentence list against the fixture's new sentence list."""
-    old = _read_old_sentences(conn)
     stage = load_fixture_stage(project_root)
-    return align_sentences(old, stage.sentences)
+    return align_connection_with_stage(conn, stage)
 
 
 def _read_dependents(
@@ -537,6 +543,15 @@ def _classify_ranges(
             if row.retired_at is not None:
                 continue
             if head is not None:
+                mapped = map_range_bounds(alignment, row.bounds)
+                mapped_bounds: RangeBounds | None = None
+                if isinstance(mapped, MappedBounds):
+                    mapped_bounds = RangeBounds(
+                        mapped.start_sentence_id,
+                        mapped.start_word_offset,
+                        mapped.end_sentence_id,
+                        mapped.end_word_offset,
+                    )
                 orphans.append(
                     OrphanRange(
                         range_key=row.range_key,
@@ -546,6 +561,7 @@ def _classify_ranges(
                         head_overlay_id=head.overlay_id,
                         head_rejected=head.rejected,
                         source_range_id=row.source_range_id,
+                        mapped_old_bounds=mapped_bounds,
                     )
                 )
             continue
@@ -767,6 +783,7 @@ __all__ = [
     "RangeOrphanReason",
     "SentenceDependents",
     "align_connection_with_fixture",
+    "align_connection_with_stage",
     "compute_orphan_set",
     "load_fixture_stage",
 ]

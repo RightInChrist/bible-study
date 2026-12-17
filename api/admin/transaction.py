@@ -21,6 +21,7 @@ from api.admin.orphans import (
     CosmeticChange,
     OrphanSet,
     RangeChange,
+    align_connection_with_stage,
     compute_orphan_set,
     load_fixture_stage,
 )
@@ -42,6 +43,10 @@ from api.admin.reimport_errors import (
     attach_backup_path,
 )
 from api.admin.schemas import OrphanSummary, RangeDisposition, SentenceDisposition
+from api.admin.text_changes import (
+    apply_unattached_text_changes,
+    plan_unattached_text_changes,
+)
 from api.db import backup as backup_module
 from api.db.connection import open_connection
 from api.errors import DomainError
@@ -88,8 +93,35 @@ def _summary(orphan_set: OrphanSet) -> OrphanSummary:
     return orphan_summary.orphan_set_to_summary(orphan_set)
 
 
-def _overlay_bounds_summary(orphan_set: OrphanSet) -> list[BoundsRewrite]:
-    return list(orphan_set.overlay_bounds_rewritten)
+def _rewrites_with_rejects(
+    orphan_set: OrphanSet, plan: DispositionPlan
+) -> list[BoundsRewrite]:
+    rewrites = list(orphan_set.overlay_bounds_rewritten)
+    for orphan in orphan_set.orphan_ranges:
+        disposition = plan.range_dispositions.get(orphan.range_key)
+        if disposition is None or disposition.action != "reject":
+            continue
+        mapped = orphan.mapped_old_bounds
+        if mapped is None or mapped == orphan.old_bounds:
+            continue
+        rewrites.append(
+            BoundsRewrite(
+                row_kind="source_range",
+                overlay_id=None,
+                source_range_id=orphan.source_range_id,
+                range_key=orphan.range_key,
+                old_bounds=orphan.old_bounds,
+                new_bounds=mapped,
+            )
+        )
+    rewrites.sort(
+        key=lambda r: (
+            r.row_kind,
+            r.overlay_id if r.overlay_id is not None else -1,
+            r.source_range_id if r.source_range_id is not None else -1,
+        )
+    )
+    return rewrites
 
 
 def run_reimport_transaction(
@@ -151,14 +183,23 @@ def run_reimport_transaction(
         if conflicts:
             raise RemapConflictError(conflicts)
 
+        alignment = align_connection_with_stage(conn, stage)
+        unattached_moves = plan_unattached_text_changes(
+            conn,
+            alignment,
+            {orphan.sentence_id_old for orphan in fresh_set.orphan_sentences},
+        )
+        rewrites = _rewrites_with_rejects(fresh_set, plan)
+
         # Apply sentence dispositions: deletes first, then the two-phase remap.
         delete_sentence_work(conn, plan.delete_ids)
         deduplicate_hidden_combos(conn, plan.remap, set(plan.delete_ids))
         apply_remap(conn, plan.remap)
+        apply_unattached_text_changes(conn, unattached_moves)
 
         # Then overlay-bound mapping, then range dispositions.
-        apply_bound_mapping(conn, list(fresh_set.overlay_bounds_rewritten))
-        apply_range_dispositions(conn, fresh_set, plan)
+        apply_bound_mapping(conn, rewrites)
+        apply_range_dispositions(conn, fresh_set, plan, stage)
 
         # Import on A, inside this same transaction.
         import_result = importer_runner.import_fixtures(
@@ -190,7 +231,7 @@ def run_reimport_transaction(
             import_result=import_result,
             cosmetic_changes=cosmetic_changes,
             remap_text_changes=remap_text_changes,
-            overlay_bounds_rewritten=_overlay_bounds_summary(fresh_set),
+            overlay_bounds_rewritten=rewrites,
             range_changes=list(fresh_set.range_changes),
             remapped=len(plan.remap),
             deleted=len(plan.delete_ids),
