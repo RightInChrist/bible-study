@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     backup_interval_seconds: int = Field(default=3600)
     backup_retention_count: int = Field(default=24)
     backup_hard_cap: int = Field(default=32)
+    backup_pre_reimport_keep: int = Field(default=20)
 
     @field_validator("bind_host")
     @classmethod

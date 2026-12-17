@@ -59,10 +59,10 @@ def fixture_status(conn=Depends(db_connection)) -> FixtureStatusResponse:
 @router.post(
     "/admin/reimport",
     response_model=ReimportResponse,
-    response_model_exclude_none=True,
     responses={
         400: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
     },
 )
 async def reimport_route(body: ReimportRequest) -> ReimportResponse:
