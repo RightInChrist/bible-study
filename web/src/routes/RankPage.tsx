@@ -31,13 +31,17 @@ import type {
   AvailableCandidate,
   RankingEntry,
   RankingResponse,
+  SentenceListItem,
+  SentenceParallelResponse,
 } from "../api/types";
 import { AuthOnly } from "../components/AuthOnly";
 import { ChapterNav } from "../components/ChapterNav";
 import {
   buildCardLookup,
+  candidateRefForCard,
   candidateRefKey,
   CandidateList,
+  entryForCard,
   moveEntry,
   normalizeEntries,
 } from "../components/rank/CandidateList";
@@ -46,6 +50,8 @@ import { KeyboardHelp } from "../components/rank/KeyboardHelp";
 import { NotesField } from "../components/rank/NotesField";
 import { ReferenceStrip } from "../components/rank/ReferenceStrip";
 import { SaveBar } from "../components/rank/SaveBar";
+import { UnrankedList } from "../components/rank/UnrankedList";
+import { isButtonLikeTarget, isEditableTarget } from "../lib/keyboard";
 
 interface ParsedId {
   chapter: number | null;
@@ -63,38 +69,6 @@ function parseSentenceId(id: string | undefined): ParsedId {
   return { chapter, raw: id };
 }
 
-/**
- * Build the initial draft from a server `RankingResponse`. If no
- * entries exist yet, seed the draft with one card per available
- * candidate so the user has something to drag-order from.
- */
-function seedDraft(response: RankingResponse): RankingEntry[] {
-  if (response.entries.length > 0) {
-    return response.entries;
-  }
-  const seeded: RankingEntry[] = response.available_candidates.map((card, idx) => {
-    if (card.kind === "translation") {
-      return {
-        position: idx + 1,
-        rank: idx + 1,
-        tied_with_above: false,
-        candidate_ref: {
-          kind: "translation",
-          name: card.name,
-          verse_range: card.verse_range,
-        },
-      };
-    }
-    return {
-      position: idx + 1,
-      rank: idx + 1,
-      tied_with_above: false,
-      candidate_ref: { kind: "claude", candidate_id: card.candidate.candidate_id },
-    };
-  });
-  return normalizeEntries(seeded);
-}
-
 function entriesEqual(a: RankingEntry[], b: RankingEntry[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -108,69 +82,189 @@ function entriesEqual(a: RankingEntry[], b: RankingEntry[]): boolean {
   return true;
 }
 
+type ComboIdentity = {
+  style_prompt_version: string;
+  source_set_id: string;
+  model: string;
+};
+
+function comboKey(combo: ComboIdentity): string {
+  return `${combo.style_prompt_version}\u0000${combo.source_set_id}\u0000${combo.model}`;
+}
+
+function conflictFromError(err: unknown): ConflictPayload | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || !err.body) return null;
+  const details = err.body.details as Record<string, unknown> | null;
+  if (!details) return null;
+  return {
+    current_version:
+      typeof details.current_version === "number"
+        ? details.current_version
+        : 0,
+    current_entries: Array.isArray(details.current_entries)
+      ? (details.current_entries as RankingEntry[])
+      : [],
+    current_notes:
+      typeof details.current_notes === "string"
+        ? details.current_notes
+        : null,
+  };
+}
+
 export function RankPage() {
   return (
     <AuthOnly>
-      <RankPageInner />
+      <RankPageRoute />
     </AuthOnly>
   );
 }
 
-function RankPageInner() {
+function RankPageRoute() {
   const { id } = useParams<{ id: string }>();
   const parsed = parseSentenceId(id);
-  const navigate = useNavigate();
-
   const sentenceId = parsed.raw || null;
   const parallelQuery = useSentenceParallel(sentenceId);
   const rankingQuery = useRanking(sentenceId);
   const chapterQuery = useSentencesByChapter(parsed.chapter ?? 0);
 
+  if (parsed.chapter === null) {
+    return (
+      <div className="error-block" role="alert">
+        <span className="error-block__code">invalid_sentence_id</span>
+        <strong>Sentence ID {parsed.raw || "(empty)"} is malformed.</strong>
+      </div>
+    );
+  }
+  if (
+    parallelQuery.isError &&
+    parallelQuery.error instanceof ApiError &&
+    parallelQuery.error.status === 404
+  ) {
+    return (
+      <div className="error-block" role="alert">
+        <span className="error-block__code">sentence_not_found</span>
+        <strong>
+          Sentence <code>{parsed.raw}</code> is not in the current fixture set.
+        </strong>
+      </div>
+    );
+  }
+  if (!parallelQuery.data || !rankingQuery.data) {
+    return (
+      <div className="rank-page">
+        <ChapterNav chapter={parsed.chapter} />
+        <div className="empty-block">Loading rank surface…</div>
+      </div>
+    );
+  }
+
+  return (
+    <RankEditor
+      key={parsed.raw}
+      sentenceId={parsed.raw}
+      chapter={parsed.chapter}
+      parallel={parallelQuery.data}
+      server={rankingQuery.data}
+      sentencesInChapter={chapterQuery.data?.sentences ?? []}
+    />
+  );
+}
+
+interface RankEditorProps {
+  sentenceId: string;
+  chapter: number;
+  parallel: SentenceParallelResponse;
+  server: RankingResponse;
+  sentencesInChapter: SentenceListItem[];
+}
+
+function RankEditor({
+  sentenceId,
+  chapter,
+  parallel,
+  server,
+  sentencesInChapter,
+}: RankEditorProps) {
+  const navigate = useNavigate();
   const saveMutation = useSaveRanking();
   const hideMutation = useHideCombo();
 
-  // Local draft state.
-  const [draftEntries, setDraftEntries] = useState<RankingEntry[]>([]);
-  const [draftNotes, setDraftNotes] = useState<string>("");
-  const [serverVersion, setServerVersion] = useState<number>(0);
+  const [draftEntries, setDraftEntries] = useState<RankingEntry[]>(
+    () => server.entries,
+  );
+  const [draftNotes, setDraftNotes] = useState<string>(
+    () => server.notes ?? "",
+  );
+  const [serverVersion, setServerVersion] = useState<number>(
+    () => server.version,
+  );
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [liftedIndex, setLiftedIndex] = useState<number | null>(null);
   const [conflict, setConflict] = useState<ConflictPayload | null>(null);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
-  const notesFocusedRef = useRef<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const saveInFlightRef = useRef<boolean>(false);
+  const unrankedDragRef = useRef<string | null>(null);
+  const [knownServer, setKnownServer] = useState<RankingResponse>(server);
 
-  // Hydrate the draft once the ranking GET resolves.
-  const initialised = useRef<boolean>(false);
+  // If a background refetch brings new server state, adopt it when the
+  // draft is clean; when dirty keep the draft and its older version so
+  // a save 409s instead of silently overwriting the other tab. Done
+  // during render so a stale passive effect cannot revive old state.
+  if (knownServer !== server) {
+    const wasClean =
+      (knownServer.notes ?? "") === draftNotes &&
+      entriesEqual(knownServer.entries, draftEntries);
+    setKnownServer(server);
+    if (wasClean) {
+      setDraftEntries(server.entries);
+      setDraftNotes(server.notes ?? "");
+      setServerVersion(server.version);
+    }
+  }
+
+  // Keep focus and lift indices inside the ranked list as it shrinks.
   useEffect(() => {
-    if (!rankingQuery.data) return;
-    if (initialised.current) return;
-    initialised.current = true;
-    setDraftEntries(seedDraft(rankingQuery.data));
-    setDraftNotes(rankingQuery.data.notes ?? "");
-    setServerVersion(rankingQuery.data.version);
-  }, [rankingQuery.data]);
+    if (draftEntries.length === 0) {
+      setFocusedIndex(0);
+      setLiftedIndex(null);
+    } else {
+      setFocusedIndex((i) =>
+        Math.min(Math.max(i, 0), draftEntries.length - 1),
+      );
+      setLiftedIndex((l) =>
+        l === null ? null : Math.min(Math.max(l, 0), draftEntries.length - 1),
+      );
+    }
+  }, [draftEntries.length]);
 
-  // Re-hydrate when the sentence changes (route param flip).
-  useEffect(() => {
-    initialised.current = false;
-    setLastSavedAt(null);
-  }, [sentenceId]);
-
-  const cardLookup = useMemo(() => {
-    if (!rankingQuery.data) return new Map<string, AvailableCandidate>();
-    return buildCardLookup(rankingQuery.data.available_candidates);
-  }, [rankingQuery.data]);
+  const cardLookup = useMemo(
+    () => buildCardLookup(server.available_candidates),
+    [server.available_candidates],
+  );
 
   const isDirty = useMemo(() => {
-    if (!rankingQuery.data) return false;
-    const serverNotes = rankingQuery.data.notes ?? "";
-    if (serverNotes !== draftNotes) return true;
-    return !entriesEqual(rankingQuery.data.entries, draftEntries);
-  }, [rankingQuery.data, draftEntries, draftNotes]);
+    if ((server.notes ?? "") !== draftNotes) return true;
+    return !entriesEqual(server.entries, draftEntries);
+  }, [server.entries, server.notes, draftEntries, draftNotes]);
 
-  const sentencesInChapter = chapterQuery.data?.sentences ?? [];
-  const myIndex = sentencesInChapter.findIndex((s) => s.sentence_id === sentenceId);
+  const unrankedCards = useMemo(() => {
+    const rankedKeys = new Set(
+      draftEntries.map((e) => candidateRefKey(e.candidate_ref)),
+    );
+    const hiddenKeys = new Set(server.hidden_combos.map(comboKey));
+    return server.available_candidates.filter((card) => {
+      if (card.kind === "claude" && hiddenKeys.has(comboKey(card.candidate))) {
+        return false;
+      }
+      return !rankedKeys.has(candidateRefKey(candidateRefForCard(card)));
+    });
+  }, [draftEntries, server.available_candidates, server.hidden_combos]);
+
+  const myIndex = sentencesInChapter.findIndex(
+    (s) => s.sentence_id === sentenceId,
+  );
   const prevSentenceId =
     myIndex > 0 ? sentencesInChapter[myIndex - 1].sentence_id : null;
   const nextSentenceId =
@@ -180,12 +274,25 @@ function RankPageInner() {
 
   const performSave = useCallback(
     async (after: "stay" | "next" | "prev"): Promise<void> => {
-      if (!sentenceId) return;
+      if (saveInFlightRef.current) return;
+      if (!isDirty) {
+        if (after === "next" && nextSentenceId) {
+          navigate(`/sentence/${nextSentenceId}/rank`);
+        } else if (after === "prev" && prevSentenceId) {
+          navigate(`/sentence/${prevSentenceId}/rank`);
+        }
+        return;
+      }
+      saveInFlightRef.current = true;
+      setIsSaving(true);
       try {
         const result = await saveMutation.mutateAsync({
           sentenceId,
           version: serverVersion,
-          body: { entries: draftEntries, notes: draftNotes === "" ? null : draftNotes },
+          body: {
+            entries: draftEntries,
+            notes: draftNotes === "" ? null : draftNotes,
+          },
         });
         setServerVersion(result.version);
         setDraftEntries(result.entries);
@@ -198,35 +305,21 @@ function RankPageInner() {
           navigate(`/sentence/${prevSentenceId}/rank`);
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409 && err.body) {
-          const details = err.body.details as Record<string, unknown> | null;
-          if (details) {
-            const cv =
-              typeof details.current_version === "number"
-                ? details.current_version
-                : 0;
-            const ce = Array.isArray(details.current_entries)
-              ? (details.current_entries as RankingEntry[])
-              : [];
-            const cn =
-              typeof details.current_notes === "string"
-                ? details.current_notes
-                : null;
-            setConflict({
-              current_version: cv,
-              current_entries: ce,
-              current_notes: cn,
-            });
-          }
+        const payload = conflictFromError(err);
+        if (payload) {
+          setConflict(payload);
         } else {
-          // Surface other errors as a non-modal alert.
           console.error("Ranking save failed:", err);
         }
+      } finally {
+        saveInFlightRef.current = false;
+        setIsSaving(false);
       }
     },
     [
       sentenceId,
       saveMutation,
+      isDirty,
       serverVersion,
       draftEntries,
       draftNotes,
@@ -238,8 +331,8 @@ function RankPageInner() {
 
   const onHide = useCallback(
     async (card: AvailableCandidate): Promise<void> => {
-      if (!sentenceId) return;
       if (card.kind !== "claude") return;
+      const hiddenCombo = comboKey(card.candidate);
       try {
         const result = await hideMutation.mutateAsync({
           sentenceId,
@@ -251,47 +344,70 @@ function RankPageInner() {
           },
         });
         setServerVersion(result.version);
-        // Drop the hidden card from the draft.
         setDraftEntries((prev) =>
           normalizeEntries(
             prev.filter((e) => {
               if (e.candidate_ref.kind !== "claude") return true;
-              return (
-                e.candidate_ref.candidate_id !== card.candidate.candidate_id
-              );
+              const lookup = cardLookup.get(candidateRefKey(e.candidate_ref));
+              if (!lookup || lookup.kind !== "claude") return true;
+              return comboKey(lookup.candidate) !== hiddenCombo;
             }),
           ),
         );
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409 && err.body) {
-          const details = err.body.details as Record<string, unknown> | null;
-          if (details) {
-            setConflict({
-              current_version:
-                typeof details.current_version === "number"
-                  ? details.current_version
-                  : 0,
-              current_entries: Array.isArray(details.current_entries)
-                ? (details.current_entries as RankingEntry[])
-                : [],
-              current_notes:
-                typeof details.current_notes === "string"
-                  ? details.current_notes
-                  : null,
-            });
-          }
+        const payload = conflictFromError(err);
+        if (payload) {
+          setConflict(payload);
         } else {
           console.error("Hide failed:", err);
         }
       }
     },
-    [sentenceId, hideMutation, serverVersion],
+    [sentenceId, hideMutation, serverVersion, cardLookup],
   );
+
+  const addCard = useCallback((card: AvailableCandidate): void => {
+    const key = candidateRefKey(candidateRefForCard(card));
+    setDraftEntries((prev) => {
+      if (prev.some((e) => candidateRefKey(e.candidate_ref) === key)) {
+        return prev;
+      }
+      return normalizeEntries([...prev, entryForCard(card, prev.length + 1)]);
+    });
+  }, []);
+
+  const insertUnranked = useCallback(
+    (refKey: string, index: number): void => {
+      const card = cardLookup.get(refKey);
+      if (!card) return;
+      setDraftEntries((prev) => {
+        if (prev.some((e) => candidateRefKey(e.candidate_ref) === refKey)) {
+          return prev;
+        }
+        const at = Math.max(0, Math.min(index, prev.length));
+        const next = [...prev];
+        next.splice(at, 0, entryForCard(card, at + 1));
+        return normalizeEntries(next);
+      });
+    },
+    [cardLookup],
+  );
+
+  const onUnrankedDragStart = useCallback((card: AvailableCandidate): void => {
+    unrankedDragRef.current = candidateRefKey(candidateRefForCard(card));
+  }, []);
+  const onUnrankedDragEnd = useCallback((): void => {
+    unrankedDragRef.current = null;
+  }, []);
+  const getUnrankedDragKey = useCallback((): string | null => {
+    return unrankedDragRef.current;
+  }, []);
 
   // Keyboard shortcuts.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (notesFocusedRef.current) return; // disabled while typing notes
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
       if (helpOpen) {
         if (e.key === "Escape") {
           setHelpOpen(false);
@@ -300,6 +416,13 @@ function RankPageInner() {
         return;
       }
       if (conflict !== null) return; // disabled while modal is up
+      if (
+        (e.key === " " || e.key === "Enter") &&
+        isButtonLikeTarget(e.target)
+      ) {
+        return;
+      }
+      const count = draftEntries.length;
       switch (e.key) {
         case "?": {
           setHelpOpen(true);
@@ -308,40 +431,63 @@ function RankPageInner() {
         }
         case "ArrowUp":
         case "k": {
-          if (liftedIndex !== null) {
+          e.preventDefault();
+          if (count === 0) {
+            setFocusedIndex(0);
+            setLiftedIndex(null);
+            break;
+          }
+          if (liftedIndex !== null && liftedIndex >= 0 && liftedIndex < count) {
             const target = Math.max(0, liftedIndex - 1);
             setDraftEntries((prev) => moveEntry(prev, liftedIndex, target));
             setLiftedIndex(target);
             setFocusedIndex(target);
           } else {
-            setFocusedIndex((i) => Math.max(0, i - 1));
+            if (liftedIndex !== null) setLiftedIndex(null);
+            setFocusedIndex((i) => {
+              const cur = Math.min(Math.max(i, 0), count - 1);
+              return Math.max(0, cur - 1);
+            });
           }
-          e.preventDefault();
           break;
         }
         case "ArrowDown":
         case "j": {
-          if (liftedIndex !== null) {
-            const target = Math.min(draftEntries.length - 1, liftedIndex + 1);
+          e.preventDefault();
+          if (count === 0) {
+            setFocusedIndex(0);
+            setLiftedIndex(null);
+            break;
+          }
+          if (liftedIndex !== null && liftedIndex >= 0 && liftedIndex < count) {
+            const target = Math.min(count - 1, liftedIndex + 1);
             setDraftEntries((prev) => moveEntry(prev, liftedIndex, target));
             setLiftedIndex(target);
             setFocusedIndex(target);
           } else {
-            setFocusedIndex((i) =>
-              Math.min(draftEntries.length - 1, i + 1),
-            );
+            if (liftedIndex !== null) setLiftedIndex(null);
+            setFocusedIndex((i) => {
+              const cur = Math.min(Math.max(i, 0), count - 1);
+              return Math.min(count - 1, cur + 1);
+            });
           }
-          e.preventDefault();
           break;
         }
         case " ":
         case "Enter": {
-          setLiftedIndex((cur) => (cur === null ? focusedIndex : null));
           e.preventDefault();
+          if (count === 0) {
+            setFocusedIndex(0);
+            setLiftedIndex(null);
+            break;
+          }
+          const idx = Math.min(Math.max(focusedIndex, 0), count - 1);
+          setFocusedIndex(idx);
+          setLiftedIndex((cur) => (cur === null ? idx : null));
           break;
         }
         case "t": {
-          if (focusedIndex > 0 && focusedIndex < draftEntries.length) {
+          if (focusedIndex > 0 && focusedIndex < count) {
             setDraftEntries((prev) =>
               normalizeEntries(
                 prev.map((entry, i) =>
@@ -356,7 +502,7 @@ function RankPageInner() {
           break;
         }
         case "h": {
-          if (focusedIndex >= 0 && focusedIndex < draftEntries.length) {
+          if (focusedIndex >= 0 && focusedIndex < count) {
             const entry = draftEntries[focusedIndex];
             if (entry.candidate_ref.kind === "claude") {
               const card = cardLookup.get(candidateRefKey(entry.candidate_ref));
@@ -402,33 +548,6 @@ function RankPageInner() {
     performSave,
   ]);
 
-  if (parsed.chapter === null) {
-    return (
-      <div className="error-block" role="alert">
-        <span className="error-block__code">invalid_sentence_id</span>
-        <strong>Sentence ID {parsed.raw || "(empty)"} is malformed.</strong>
-      </div>
-    );
-  }
-  if (parallelQuery.isError && parallelQuery.error instanceof ApiError && parallelQuery.error.status === 404) {
-    return (
-      <div className="error-block" role="alert">
-        <span className="error-block__code">sentence_not_found</span>
-        <strong>
-          Sentence <code>{parsed.raw}</code> is not in the current fixture set.
-        </strong>
-      </div>
-    );
-  }
-  if (!parallelQuery.data || !rankingQuery.data) {
-    return (
-      <div className="rank-page">
-        <ChapterNav chapter={parsed.chapter} />
-        <div className="empty-block">Loading rank surface…</div>
-      </div>
-    );
-  }
-
   const onDiscardConflict = (): void => {
     if (!conflict) return;
     setDraftEntries(conflict.current_entries);
@@ -445,36 +564,30 @@ function RankPageInner() {
 
   return (
     <div className="rank-page" data-testid="rank-page">
-      <ChapterNav chapter={parsed.chapter} />
-      <ReferenceStrip parallel={parallelQuery.data} />
+      <ChapterNav chapter={chapter} />
+      <ReferenceStrip parallel={parallel} />
       <div className="rank-page__body">
-        <CandidateList
-          entries={draftEntries}
-          cardLookup={cardLookup}
-          focusedIndex={focusedIndex}
-          onFocusIndex={setFocusedIndex}
-          onChange={setDraftEntries}
-          onHide={(card) => void onHide(card)}
-        />
-        <div
-          className="rank-page__sidebar"
-          onFocus={() => {
-            notesFocusedRef.current = true;
-          }}
-          onBlur={() => {
-            notesFocusedRef.current = false;
-          }}
-        >
-          <NotesField
-            value={draftNotes}
-            onChange={setDraftNotes}
-            onFocus={() => {
-              notesFocusedRef.current = true;
-            }}
-            onBlur={() => {
-              notesFocusedRef.current = false;
-            }}
+        <div className="rank-page__main">
+          <CandidateList
+            entries={draftEntries}
+            cardLookup={cardLookup}
+            focusedIndex={focusedIndex}
+            onFocusIndex={setFocusedIndex}
+            onChange={setDraftEntries}
+            onHide={(card) => void onHide(card)}
+            onInsertUnranked={insertUnranked}
+            getUnrankedDragKey={getUnrankedDragKey}
           />
+          <UnrankedList
+            cards={unrankedCards}
+            onAdd={addCard}
+            onHide={(card) => void onHide(card)}
+            onDragStart={onUnrankedDragStart}
+            onDragEnd={onUnrankedDragEnd}
+          />
+        </div>
+        <div className="rank-page__sidebar">
+          <NotesField value={draftNotes} onChange={setDraftNotes} />
           <button
             type="button"
             className="rank-help-btn"
@@ -492,7 +605,7 @@ function RankPageInner() {
         </div>
       </div>
       <SaveBar
-        isSaving={saveMutation.isPending}
+        isSaving={isSaving || saveMutation.isPending}
         isDirty={isDirty}
         lastSavedAt={lastSavedAt}
         hasPrev={prevSentenceId !== null}

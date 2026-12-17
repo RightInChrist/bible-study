@@ -29,6 +29,8 @@ interface Props {
   onFocusIndex(index: number): void;
   onChange(next: RankingEntry[]): void;
   onHide(card: AvailableCandidate): void;
+  onInsertUnranked?(refKey: string, index: number): void;
+  getUnrankedDragKey?(): string | null;
 }
 
 /**
@@ -40,6 +42,29 @@ export function candidateRefKey(ref: CandidateRef): string {
     return `translation:${ref.name}:${ref.verse_range}`;
   }
   return `claude:${ref.candidate_id}`;
+}
+
+export function candidateRefForCard(card: AvailableCandidate): CandidateRef {
+  if (card.kind === "translation") {
+    return {
+      kind: "translation",
+      name: card.name,
+      verse_range: card.verse_range,
+    };
+  }
+  return { kind: "claude", candidate_id: card.candidate.candidate_id };
+}
+
+export function entryForCard(
+  card: AvailableCandidate,
+  position = 0,
+): RankingEntry {
+  return {
+    position,
+    rank: position,
+    tied_with_above: false,
+    candidate_ref: candidateRefForCard(card),
+  };
 }
 
 export function buildCardLookup(
@@ -99,6 +124,8 @@ export function CandidateList({
   onFocusIndex,
   onChange,
   onHide,
+  onInsertUnranked,
+  getUnrankedDragKey,
 }: Props) {
   const dragSourceRef = useRef<number | null>(null);
 
@@ -113,15 +140,28 @@ export function CandidateList({
   const handleDrop = useCallback(
     (targetIndex: number) => {
       const sourceIndex = dragSourceRef.current;
-      if (sourceIndex === null || sourceIndex === targetIndex) {
+      if (sourceIndex !== null) {
+        if (sourceIndex !== targetIndex) {
+          const next = [...entries];
+          const [moved] = next.splice(sourceIndex, 1);
+          next.splice(targetIndex, 0, moved);
+          onChange(normalizeEntries(next));
+        }
         dragSourceRef.current = null;
         return;
       }
-      const next = [...entries];
-      const [moved] = next.splice(sourceIndex, 1);
-      next.splice(targetIndex, 0, moved);
-      onChange(normalizeEntries(next));
+      const unrankedKey = getUnrankedDragKey?.() ?? null;
+      if (unrankedKey !== null && onInsertUnranked) {
+        onInsertUnranked(unrankedKey, targetIndex);
+      }
       dragSourceRef.current = null;
+    },
+    [entries, onChange, getUnrankedDragKey, onInsertUnranked],
+  );
+
+  const removeEntry = useCallback(
+    (index: number) => {
+      onChange(normalizeEntries(entries.filter((_, i) => i !== index)));
     },
     [entries, onChange],
   );
@@ -148,7 +188,34 @@ export function CandidateList({
   }, [entries, cardLookup]);
 
   return (
-    <div className="rank-list" data-testid="rank-list" role="list">
+    <div
+      className="rank-list"
+      data-testid="rank-list"
+      role="list"
+      onDragOver={entries.length === 0 ? handleDragOver : undefined}
+      onDrop={
+        entries.length === 0
+          ? (e) => {
+              e.preventDefault();
+              handleDrop(0);
+            }
+          : undefined
+      }
+    >
+      {entries.length === 0 ? (
+        <div
+          className="rank-list__empty"
+          data-testid="rank-list__empty"
+          onDragOver={handleDragOver}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleDrop(0);
+          }}
+        >
+          Nothing ranked yet. Add a card from below, best first.
+        </div>
+      ) : null}
       {entries.map((entry, index) => {
         const card = cardsByEntry[index];
         if (!card) {
@@ -157,6 +224,11 @@ export function CandidateList({
               key={candidateRefKey(entry.candidate_ref)}
               className="rank-card rank-card--missing"
               role="listitem"
+              onDragOver={handleDragOver}
+              onDrop={(e) => {
+                e.preventDefault();
+                handleDrop(index);
+              }}
             >
               <div className="rank-card__position">
                 <span className="rank-card__position-label">{entry.rank}</span>
@@ -178,6 +250,7 @@ export function CandidateList({
             onFocus={() => onFocusIndex(index)}
             onToggleTie={() => toggleTie(index)}
             onHide={() => onHide(card)}
+            onUnrank={() => removeEntry(index)}
             onDragStart={() => handleDragStart(index)}
             onDragOver={handleDragOver}
             onDrop={() => handleDrop(index)}

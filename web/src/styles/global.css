@@ -549,6 +549,12 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+.rank-page__main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
 .rank-page__sidebar {
   display: flex;
   flex-direction: column;
@@ -566,6 +572,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+.rank-list__empty {
+  border: 1px dashed var(--row-border);
+  border-radius: 6px;
+  padding: 1rem;
+  background: var(--muted-bg);
+  color: var(--muted-fg);
+  font-size: 0.85rem;
+  text-align: center;
 }
 
 .rank-card {
@@ -617,6 +632,15 @@ button:disabled {
   font-size: 0.95rem;
   line-height: 1.4;
 }
+.rank-card__notes {
+  margin-top: 0.3rem;
+}
+.rank-card__notes-summary {
+  width: fit-content;
+  font-size: 0.8rem;
+  color: var(--muted-fg);
+  cursor: pointer;
+}
 .rank-card__provenance {
   margin-top: 0.3rem;
   font-size: 0.7rem;
@@ -648,6 +672,39 @@ button:disabled {
   background: #fceeee;
   color: #6e1c1c;
   border-color: #d4a3a3;
+}
+
+.rank-unranked {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.rank-unranked__title {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.rank-unranked__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted-fg);
+}
+.rank-unranked-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--row-border);
+  border-radius: 6px;
+  background: var(--highlight-bg);
+  cursor: grab;
+}
+.rank-unranked-card:active {
+  cursor: grabbing;
+}
+.rank-unranked-card__body {
+  min-width: 0;
 }
 
 .rank-notes__label {
