@@ -18,10 +18,19 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { FixtureStatusResponse, OrphanSummary } from "../api/types";
+import type {
+  FixtureStatusResponse,
+  OrphanSummary,
+  ReimportResponse,
+} from "../api/types";
 import { ApiError } from "../api/client";
 import { useFixtureStatus, useReimport } from "../api/hooks";
 import { AuthOnly } from "./AuthOnly";
+import { describeReimportError } from "./orphan/orphanErrors";
+import { ReimportResultPanel } from "./orphan/ReimportResultPanel";
+import { hasGreekChanges } from "./orphan/reimportResult";
+
+const ADMIN_ORPHANS_PATH: string = __STATIC__ ? "" : "/admin/orphans";
 
 function shortHash(hash: string | null | undefined): string {
   if (!hash) return "—";
@@ -55,6 +64,7 @@ function ReimportButton({ stale }: ReimportButtonProps) {
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [errorBlock, setErrorBlock] = useState<string | null>(null);
+  const [result, setResult] = useState<ReimportResponse | null>(null);
 
   useEffect(() => {
     if (toast === null) return;
@@ -69,8 +79,14 @@ function ReimportButton({ stale }: ReimportButtonProps) {
     reimport.mutate(
       { force: false },
       {
-        onSuccess: () => {
+        onSuccess: (data: ReimportResponse) => {
           setToast("Re-imported");
+          setResult(data);
+          if (hasGreekChanges(data)) {
+            navigate(ADMIN_ORPHANS_PATH, {
+              state: { reimportResult: data, focusSection: "greek-changes" },
+            });
+          }
         },
         onError: (err: Error) => {
           if (!(err instanceof ApiError) || !err.body) {
@@ -83,12 +99,11 @@ function ReimportButton({ stale }: ReimportButtonProps) {
               .orphan_summary as OrphanSummary | undefined;
             // Path lifted to build-time constant so it strips in static
             // mode (PLAN §Build-time guards greps for `/admin/`).
-            const target: string = __STATIC__ ? "" : "/admin/orphans";
-            navigate(target, { state: { orphanSummary: summary } });
+            navigate(ADMIN_ORPHANS_PATH, { state: { orphanSummary: summary } });
             return;
           }
           if (err.status === 409 && err.body.code === "import_in_progress") {
-            setToast("An import is already running");
+            setToast("An import is already running. Nothing was changed.");
             setCooldownUntil(Date.now() + 5000);
             setTimeout(() => setCooldownUntil(null), 5000);
             return;
@@ -96,10 +111,15 @@ function ReimportButton({ stale }: ReimportButtonProps) {
           if (err.status === 400 && err.body.code === "fixture_hash_mismatch") {
             const errs = (err.body.details as Record<string, unknown>)?.errors;
             const summary = Array.isArray(errs) ? (errs as string[]).join("; ") : err.body.message;
-            setErrorBlock(`fixture_hash_mismatch: ${summary}`);
+            setErrorBlock(`Nothing was changed. fixture_hash_mismatch: ${summary}`);
             return;
           }
-          setErrorBlock(err.body.message);
+          const info = describeReimportError(err);
+          setErrorBlock(
+            info.backupPath !== null
+              ? `${info.message} Backup: ${info.backupPath}`
+              : info.message,
+          );
         },
       },
     );
@@ -136,6 +156,7 @@ function ReimportButton({ stale }: ReimportButtonProps) {
           {errorBlock}
         </span>
       ) : null}
+      {result !== null ? <ReimportResultPanel result={result} compact /> : null}
     </>
   );
 }

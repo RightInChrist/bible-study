@@ -382,10 +382,19 @@ export interface ClaudeWinner {
 
 export type SingleWinner = TranslationWinner | ClaudeWinner;
 
+export interface GsvGreekChange {
+  kind: SentenceTextChangeKind;
+  old_text: string;
+  new_text: string;
+  recorded_at: string;
+  warning: boolean;
+}
+
 export interface GsvTranslationProvenance {
   kind: "translation";
   name: RankingTranslationName;
   verse_range: string;
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvClaudeProvenance {
@@ -396,11 +405,13 @@ export interface GsvClaudeProvenance {
   model: string;
   generated_at: string;
   sources_seen: string[];
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvTieProvenance {
   kind: "tie";
   entries: SingleWinner[];
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvTieBrokenProvenance {
@@ -408,10 +419,12 @@ export interface GsvTieBrokenProvenance {
   winner: SingleWinner;
   tied_against: SingleWinner[];
   resolved_at: string;
+  greek_changes: GsvGreekChange[];
 }
 
 export interface GsvUnrankedProvenance {
   kind: "unranked";
+  greek_changes: GsvGreekChange[];
 }
 
 export type GsvProvenance =

@@ -34,7 +34,12 @@ function fakeChapterJson(): GsvChapterResponse {
         verse_range: "5:1",
         is_red_letter: false,
         text: "When He saw the crowds, He went up on the mountain.",
-        provenance: { kind: "translation", name: "BSB", verse_range: "5:1" },
+        provenance: {
+          kind: "translation",
+          name: "BSB",
+          verse_range: "5:1",
+          greek_changes: [],
+        },
       },
       {
         sentence_id: "mat-5-4",
@@ -51,6 +56,15 @@ function fakeChapterJson(): GsvChapterResponse {
           model: "claude-opus-4-7+xhigh",
           generated_at: "2026-05-05T12:57:32Z",
           sources_seen: ["SBLGNT", "Byzantine"],
+          greek_changes: [
+            {
+              kind: "remap_resegmented",
+              old_text: "old greek",
+              new_text: "new greek",
+              recorded_at: "2026-05-02T00:00:00Z",
+              warning: true,
+            },
+          ],
         },
       },
     ],
@@ -186,6 +200,25 @@ describe("GsvPage", () => {
       expect(screen.getByTestId("gsv-ties-error")).toBeInTheDocument();
     });
     expect(screen.getByTestId("gsv-ties-error")).toHaveTextContent(/mat-5-4/);
+  });
+
+  it("renders the Greek-change note from the Markdown footnotes", async () => {
+    mountFetch({
+      markdownBody:
+        "# Matthew 5\n\n**5:3** test[^mat-5-4]\n\n[^mat-5-4]: claude / model / v1 / BOTH_GREEK — Warning: the winning translation was made against different Greek (remap_resegmented, recorded 2026-05-02T00:00:00Z): old greek -> new greek\n",
+    });
+    renderWithProviders(
+      <Routes>
+        <Route path="/gsv/:chapter" element={<GsvPage />} />
+      </Routes>,
+      { initialEntries: ["/gsv/5"] },
+    );
+    const body = await screen.findByTestId("gsv-body-markdown");
+    expect(body).toHaveTextContent(
+      /Warning: the winning translation was made against different Greek/,
+    );
+    expect(body).toHaveTextContent(/remap_resegmented/);
+    expect(body).toHaveTextContent(/old greek -> new greek/);
   });
 
   it("download button links to the format-specific download URL", async () => {

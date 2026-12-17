@@ -64,6 +64,23 @@ SingleWinner = Annotated[
 ]
 
 
+SentenceTextChangeKind = Literal[
+    "cosmetic", "remap_text_changed", "remap_resegmented"
+]
+
+
+class GsvGreekChange(BaseModel):
+    """One recorded Greek-text change under a sentence's attached work."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: SentenceTextChangeKind
+    old_text: str
+    new_text: str
+    recorded_at: str
+    warning: bool = False
+
+
 class GsvTranslationProvenance(BaseModel):
     """Single-winner translation card."""
 
@@ -72,6 +89,7 @@ class GsvTranslationProvenance(BaseModel):
     kind: Literal["translation"] = "translation"
     name: TranslationName
     verse_range: str
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
 class GsvClaudeProvenance(BaseModel):
@@ -86,6 +104,7 @@ class GsvClaudeProvenance(BaseModel):
     model: str
     generated_at: str
     sources_seen: list[str] = Field(default_factory=list)
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
 class GsvTieEntry(BaseModel):
@@ -103,6 +122,7 @@ class GsvTieProvenance(BaseModel):
 
     kind: Literal["tie"] = "tie"
     entries: list[SingleWinner]
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
 class GsvTieBrokenProvenance(BaseModel):
@@ -114,6 +134,7 @@ class GsvTieBrokenProvenance(BaseModel):
     winner: SingleWinner
     tied_against: list[SingleWinner] = Field(default_factory=list)
     resolved_at: str
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
 class GsvUnrankedProvenance(BaseModel):
@@ -122,6 +143,7 @@ class GsvUnrankedProvenance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["unranked"] = "unranked"
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
 GsvProvenance = Annotated[
