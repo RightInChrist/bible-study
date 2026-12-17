@@ -97,10 +97,10 @@ def validate_compatibility(prompt: StylePrompt, source_set_id: str) -> None:
     if prompt.wants_context_window and source_set_id in {"BYZ_ONLY", "ENGLISH_ONLY_BSB"}:
         raise IncompatibleSourceSetError(
             message=(
-                f"prompt {prompt.version!r} wants a context window, but "
-                f"source set {source_set_id!r} excludes SBLGNT — context "
-                "sentences are SBLGNT, so no English/Greek-only bundle can "
-                "carry them"
+                f"prompt {prompt.version!r} wants a context window, but source "
+                f"set {source_set_id!r} excludes SBLGNT: this prompt needs the "
+                "neighbouring sentences, which come from SBLGNT, and this "
+                "source set leaves SBLGNT out"
             ),
             details={
                 "prompt_version": prompt.version,

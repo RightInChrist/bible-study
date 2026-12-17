@@ -91,6 +91,56 @@ describe("GenerateButton", () => {
     expect(values).not.toContain("first-century-jewish-v1");
   });
 
+  it("shows the server error message when run creation is rejected with a 409", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: "style_prompt_not_registered",
+          message:
+            "prompt 'first-century-jewish-v2' isn't in the database yet — press Re-import in the status pill.",
+          details: null,
+        }),
+        { status: 409 },
+      ),
+    );
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("style_prompt_not_registered");
+    expect(alert).toHaveTextContent(/isn't in the database yet/);
+    expect(alert).toHaveTextContent(/Re-import in the status pill/);
+  });
+
+  it("shows a plain alert for an error with no response body", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValue(
+      new Response("upstream crashed", { status: 502 }),
+    );
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/HTTP 502/);
+  });
+
+  it("shows a plain alert for a non-ApiError failure", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockRejectedValue(new Error("network down"));
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/network down/);
+  });
+
   it("uses the chosen style prompt from the picker dropdown", async () => {
     const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
     fetchMock.mockResolvedValue(

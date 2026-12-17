@@ -143,6 +143,8 @@ def test_context_window_prompt_rejects_source_sets_without_sblgnt(
         validate_compatibility(prompt, source_set_id)
     assert exc_info.value.status_code == 400
     assert exc_info.value.code == "incompatible_source_set"
+    assert "this prompt needs the neighbouring sentences" in str(exc_info.value.message)
+    assert "leaves SBLGNT out" in str(exc_info.value.message)
 
 
 def test_context_window_accepts_sblgnt_source_set() -> None:

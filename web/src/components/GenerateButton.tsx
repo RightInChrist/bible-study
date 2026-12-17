@@ -88,6 +88,10 @@ function GenerateButtonInner({ sentenceId, onCompleted }: Props) {
   }
 
   const createError = createRun.error instanceof ApiError ? createRun.error.body : null;
+  const createErrorFallback =
+    createRun.error && createError === null
+      ? createRun.error.message || "Could not start a run."
+      : null;
 
   return (
     <div className="generate-button" data-testid="generate-button">
@@ -121,6 +125,10 @@ function GenerateButtonInner({ sentenceId, onCompleted }: Props) {
       {createError ? (
         <div className="generate-button__error" role="alert">
           <strong>{createError.code}</strong>: {createError.message}
+        </div>
+      ) : createErrorFallback ? (
+        <div className="generate-button__error" role="alert">
+          {createErrorFallback}
         </div>
       ) : null}
       {activeRunId !== null && runQuery.data?.status === "failed" ? (
