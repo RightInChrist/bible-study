@@ -36,6 +36,7 @@ from api.claude.schemas import (
     VerseTextBundle,
 )
 from api.errors import DomainError
+from api.red_letter.effective import effective_red_letter_set
 
 
 class IncompatibleSourceSetError(DomainError):
@@ -111,66 +112,6 @@ def _fetch_sentence(conn: sqlite3.Connection, sentence_id: str) -> sqlite3.Row:
             details={"sentence_id": sentence_id},
         )
     return row
-
-
-def _red_letter_sentence_ids(conn: sqlite3.Connection) -> set[str]:
-    """Return the set of sentence_ids in the effective red-letter set.
-
-    Mirrors :func:`api.sentences.service._red_letter_sentence_ids` —
-    duplicated rather than imported to avoid pulling the read-side
-    sentences module into the runner-side dependency tree (cycles), and
-    because the v1-slice "no overlays yet" simplification holds here as
-    well. The next slice that authors overlays MUST swap both call
-    sites to PLAN's canonical effective-set CTE in the same change.
-    """
-    rows = conn.execute(
-        """
-        SELECT rls.start_sentence_id AS start_sid,
-               rls.end_sentence_id AS end_sid
-        FROM red_letter_source_ranges AS rls
-        WHERE NOT EXISTS (
-            SELECT 1 FROM red_letter_overlays AS rlo
-            WHERE rlo.source_range_id = rls.source_range_id
-              AND rlo.operation = 'reject'
-        )
-        """
-    ).fetchall()
-    if not rows:
-        return set()
-    sentence_ids: set[str] = set()
-    for row in rows:
-        bookends = conn.execute(
-            "SELECT sentence_id, chapter, ordinal_in_chapter FROM sentences "
-            "WHERE sentence_id IN (?, ?)",
-            (row["start_sid"], row["end_sid"]),
-        ).fetchall()
-        if not bookends:
-            continue
-        if row["start_sid"] == row["end_sid"]:
-            sentence_ids.add(row["start_sid"])
-            continue
-        by_id = {b["sentence_id"]: b for b in bookends}
-        if row["start_sid"] not in by_id or row["end_sid"] not in by_id:
-            continue
-        s_row = by_id[row["start_sid"]]
-        e_row = by_id[row["end_sid"]]
-        span = conn.execute(
-            """
-            SELECT sentence_id FROM sentences
-            WHERE (chapter > ? OR (chapter = ? AND ordinal_in_chapter >= ?))
-              AND (chapter < ? OR (chapter = ? AND ordinal_in_chapter <= ?))
-            """,
-            (
-                s_row["chapter"],
-                s_row["chapter"],
-                s_row["ordinal_in_chapter"],
-                e_row["chapter"],
-                e_row["chapter"],
-                e_row["ordinal_in_chapter"],
-            ),
-        ).fetchall()
-        sentence_ids.update(r["sentence_id"] for r in span)
-    return sentence_ids
 
 
 def _bsb_text_for_sentence(
@@ -462,7 +403,7 @@ def resolve_source_bundle(
         raise ValueError(f"unknown source_set_id: {source_set_id}")
 
     if wants_context_window:
-        red_letter_ids = _red_letter_sentence_ids(conn)
+        red_letter_ids = effective_red_letter_set(conn)
         focal_chapter = int(sentence["chapter"])
         focal_ordinal = int(sentence["ordinal_in_chapter"])
         before = _fetch_adjacent_sentences(
@@ -715,7 +656,7 @@ def build_chapter_bundle(
             details={"chapter": chapter},
         )
 
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    red_letter_ids = effective_red_letter_set(conn)
 
     narrative: list[ChapterNarrativeSentence] = []
     for row in sentence_rows:

@@ -44,7 +44,15 @@ class Overlay(BaseModel):
     rejected: bool
     origin: OverlayOrigin
     created_at: str
-    version: int = Field(ge=1)
+    version: int = Field(
+        ge=0,
+        description=(
+            "Chain version for optimistic concurrency. 0 only for the "
+            "synthetic overlay_id=0 chain, which represents a source range "
+            "that has no overlay edits yet; real overlay rows have "
+            "version >= 1 (enforced by the table CHECK)."
+        ),
+    )
 
 
 class OverlayChain(BaseModel):

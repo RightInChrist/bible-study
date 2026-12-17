@@ -3,24 +3,17 @@
 Architect §Components: routes are thin adapters over service functions.
 The static-site builder calls these directly (Hard decision #6).
 
-Slice 7 — switched ``_red_letter_sentence_ids`` to PLAN's canonical
-effective-set CTE (PLAN.md §Effective red-letter set query, ~line 632).
-The CTE materialises chain heads, gates source-anchored chains on
-``rejected=1`` from the head, and UNION ALLs manual-origin chain heads.
-The legacy slice-3c stub that walked ``red_letter_source_ranges`` only
-is gone. The function is now a thin re-export of
-:func:`api.red_letter.service.effective_red_letter_set` so there is one
-canonical implementation.
+Red-letter membership comes from the canonical effective-set lookup in
+:mod:`api.red_letter.effective`; there is one implementation shared by
+every read path.
 """
 from __future__ import annotations
 
 import sqlite3
 
 from api.errors import SentenceNotFoundError
-from api.red_letter.service import (
-    effective_red_letter_provenance,
-    effective_red_letter_set,
-)
+from api.red_letter.effective import effective_red_letter_set
+from api.red_letter.service import effective_red_letter_provenance
 from api.sentences.schemas import (
     BibInterlinearWord,
     ByzantineVerse,
@@ -46,7 +39,7 @@ def list_sentences_in_chapter(conn: sqlite3.Connection, chapter: int) -> Sentenc
         """,
         (chapter,),
     ).fetchall()
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    red_letter_ids = effective_red_letter_set(conn)
     items = [
         SentenceListItem(
             sentence_id=row["sentence_id"],
@@ -139,64 +132,6 @@ def _current_fixture_version(conn: sqlite3.Connection) -> str | None:
     if row is None:
         return None
     return row["manifest_hash"]
-
-
-def _red_letter_sentence_ids(conn: sqlite3.Connection) -> set[str]:
-    """Return the set of sentence_ids in the **effective** red-letter set.
-
-    Slice 7: thin re-export of :func:`api.red_letter.service.effective_red_letter_set`
-    so there is one canonical implementation of PLAN's effective-set CTE.
-    Existing callers (the static-site builder, the GSV coverage query, the
-    rank-queue "is red-letter" filter) keep working without rewiring.
-    """
-    return effective_red_letter_set(conn)
-
-
-def _sentence_ids_between(
-    conn: sqlite3.Connection, start_sentence_id: str, end_sentence_id: str
-) -> list[str]:
-    """Return every ``sentence_id`` from ``start`` to ``end`` inclusive in
-    canonical (chapter, ordinal_in_chapter) order.
-
-    Single source range may span multiple sentences (Designer Flow 3 allows
-    multi-sentence ranges within a chapter). We resolve the sentences by
-    looking up both endpoints' (chapter, ordinal_in_chapter) and selecting
-    every sentence inside that interval.
-    """
-    bookends = conn.execute(
-        """
-        SELECT sentence_id, chapter, ordinal_in_chapter
-        FROM sentences
-        WHERE sentence_id IN (?, ?)
-        """,
-        (start_sentence_id, end_sentence_id),
-    ).fetchall()
-    if len(bookends) < 2 and start_sentence_id != end_sentence_id:
-        # One endpoint missing — should be impossible given FK constraints.
-        return []
-    by_id = {row["sentence_id"]: row for row in bookends}
-    if start_sentence_id == end_sentence_id:
-        return [start_sentence_id] if start_sentence_id in by_id else []
-    start_row = by_id[start_sentence_id]
-    end_row = by_id[end_sentence_id]
-    rows = conn.execute(
-        """
-        SELECT sentence_id
-        FROM sentences
-        WHERE (chapter > ? OR (chapter = ? AND ordinal_in_chapter >= ?))
-          AND (chapter < ? OR (chapter = ? AND ordinal_in_chapter <= ?))
-        ORDER BY chapter, ordinal_in_chapter
-        """,
-        (
-            start_row["chapter"],
-            start_row["chapter"],
-            start_row["ordinal_in_chapter"],
-            end_row["chapter"],
-            end_row["chapter"],
-            end_row["ordinal_in_chapter"],
-        ),
-    ).fetchall()
-    return [row["sentence_id"] for row in rows]
 
 
 def _fetch_byzantine_for_range(
