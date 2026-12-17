@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.server
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -148,3 +149,64 @@ def test_restore_falls_back_to_pre_restore_when_backup_is_corrupt(
     assert _count_items(db) == 4
     assert _integrity(db) == "ok"
     assert _count_items(result.pre_restore_path) == 4
+
+
+def test_restore_quarantines_garbage_live_db_and_restores_backup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good_db = _create_db(tmp_path / "good.db", 4)
+    backup_file = backup_now(good_db, "manual")
+
+    db = tmp_path / "bible_study.db"
+    garbage = b"this is definitely not a sqlite database"
+    db.write_bytes(garbage)
+    wal = Path(f"{db}-wal")
+    shm = Path(f"{db}-shm")
+    wal_bytes = b"stale wal garbage"
+    shm_bytes = b"stale shm garbage"
+    wal.write_bytes(wal_bytes)
+    shm.write_bytes(shm_bytes)
+
+    result = restore_backup(db, backup_file, health_port=_free_port())
+
+    assert result.fell_back_to_pre_restore is False
+    assert result.pre_restore_path is None
+    assert result.quarantined_path is not None
+    assert result.quarantined_path.is_file()
+    assert result.quarantined_path.parent == db.parent / "backups"
+    assert result.quarantined_path.name.startswith(
+        "bible_study-"
+    ) and result.quarantined_path.name.endswith(".db")
+    assert "-pre-restore-" in result.quarantined_path.name
+    assert result.quarantined_path.read_bytes() == garbage
+    wal_corrupt = Path(f"{result.quarantined_path}-wal.corrupt")
+    shm_corrupt = Path(f"{result.quarantined_path}-shm.corrupt")
+    assert wal_corrupt.read_bytes() == wal_bytes
+    assert shm_corrupt.read_bytes() == shm_bytes
+    assert not wal.exists()
+    assert not shm.exists()
+    assert _integrity(db) == "ok"
+    assert _count_items(db) == 4
+    out = capsys.readouterr().out
+    assert str(result.quarantined_path) in out
+
+
+def test_restore_copy_is_atomic_so_a_mid_copy_crash_keeps_live_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _create_db(tmp_path / "bible_study.db", 4)
+    original_bytes = db.read_bytes()
+    backup_file = backup_now(db, "manual")
+
+    def failing_copyfile(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        with open(str(dst), "wb") as handle:
+            handle.write(b"partial copy")
+        raise OSError("simulated crash mid-copy")
+
+    monkeypatch.setattr(shutil, "copyfile", failing_copyfile)
+
+    with pytest.raises(OSError, match="simulated crash mid-copy"):
+        restore_backup(db, backup_file, health_port=_free_port())
+
+    assert db.read_bytes() == original_bytes
+    assert not Path(f"{db}.restore-tmp").exists()

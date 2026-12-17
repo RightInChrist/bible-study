@@ -71,3 +71,56 @@ def test_nuke_db_without_confirm_refuses_and_with_confirm_deletes(
     backups_dir = tmp_path / "backups"
     assert backups_dir.exists()
     assert len(list(backups_dir.glob("*-manual-*.db"))) == 1
+
+
+def test_nuke_db_refuses_while_api_is_up(tmp_path: Path) -> None:
+    import http.server
+    import socket
+    import threading
+
+    db = tmp_path / "bible_study.db"
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = {
+            "DATABASE_PATH": str(db),
+            "PROJECT_ROOT_OVERRIDE": str(tmp_path),
+            "BIND_PORT": str(port),
+            "PATH": "/usr/bin:/bin",
+        }
+        repo_root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(
+            [sys.executable, "-m", "scripts.nuke_db", "--confirm", "1"],
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert result.returncode != 0
+    assert db.exists()
+    backups_dir = tmp_path / "backups"
+    assert not backups_dir.exists() or not list(backups_dir.glob("*-manual-*.db"))

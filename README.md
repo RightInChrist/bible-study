@@ -75,12 +75,18 @@ make nuke-db CONFIRM=1            # back up first, then delete the database
 
 `make restore` refuses while the API is running. It first writes a
 `pre-restore` backup from the live database (which captures commits still
-in the WAL), then removes the stale `-wal`/`-shm` files, copies the chosen
-backup in, and checks `PRAGMA integrity_check`; if the chosen file is bad,
-it restores the `pre-restore` copy instead.
+in the WAL), then removes the stale `-wal`/`-shm` files, atomically copies
+the chosen backup in, and checks `PRAGMA integrity_check`; if the chosen
+file is bad, it restores the `pre-restore` copy instead. If the live
+database is too damaged to back up with `VACUUM INTO`, its files are moved
+aside into `backups/` as `<stem>-<UTC timestamp>-pre-restore-<hex>.db`
+(with `.corrupt` names for any `-wal`/`-shm` sidecars), and the restore
+continues. `make nuke-db` also refuses while the API is running.
 
 While the API runs, a periodic backup task writes a backup every
-`BACKUP_INTERVAL_SECONDS` when the database or WAL changed, keeping the
+`BACKUP_INTERVAL_SECONDS` when the database or WAL changed (skipping on
+startup when the newest periodic backup is already newer than both),
+keeping the
 newest `BACKUP_RETENTION_COUNT` plus the newest one per day for 14 days,
 capped by `BACKUP_HARD_CAP`. `pre-reimport` backups keep the newest
 `BACKUP_PRE_REIMPORT_KEEP`; `manual` and `pre-restore` backups are never

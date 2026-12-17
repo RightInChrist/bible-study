@@ -9,11 +9,21 @@ from pathlib import Path
 
 from api.db.backup import backup_now
 from api.settings import get_settings
+from scripts.restore_backup import api_is_up
 
 
-def nuke_database(db_path: Path, confirm: str) -> int:
+def nuke_database(
+    db_path: Path, confirm: str, *, health_port: int | None = None
+) -> int:
     if confirm != "1":
         print("refusing to delete the database without CONFIRM=1")
+        return 1
+    port = health_port if health_port is not None else get_settings().bind_port
+    if api_is_up(port):
+        print(
+            f"refusing to delete the database: API appears to be running on "
+            f"127.0.0.1:{port}/api/v1/health; stop it before nuking."
+        )
         return 1
     db_path = Path(db_path)
     if not db_path.exists():

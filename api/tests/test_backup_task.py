@@ -205,3 +205,31 @@ def test_lifespan_runs_periodic_backup_and_cancels_at_shutdown(
         while time.monotonic() < deadline and not _backup_files(db_path):
             time.sleep(0.01)
         assert _backup_files(db_path), "lifespan must start the periodic backup task"
+
+
+async def test_periodic_loop_restart_skips_unchanged_db(tmp_path: Path) -> None:
+    db = tmp_path / "bible_study.db"
+    _create_db(db)
+
+    async def run_once(interval: float) -> None:
+        task = asyncio.create_task(
+            backup_task.periodic_backup_loop(
+                db,
+                interval_seconds=interval,
+                retention_count=24,
+                hard_cap=32,
+                pre_reimport_keep=20,
+            )
+        )
+        try:
+            await asyncio.sleep(interval * 5)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    await run_once(0.02)
+    assert len(_backup_files(db)) == 1
+
+    await run_once(0.02)
+    assert len(_backup_files(db)) == 1

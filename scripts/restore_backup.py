@@ -10,10 +10,13 @@ Order (PLAN §4C):
 """
 from __future__ import annotations
 
+import os
+import secrets
 import shutil
 import sqlite3
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -27,6 +30,7 @@ class RestoreResult:
     restored_from: Path
     pre_restore_path: Path | None
     fell_back_to_pre_restore: bool
+    quarantined_path: Path | None = None
 
 
 class RestoreError(Exception):
@@ -36,7 +40,7 @@ class RestoreError(Exception):
         self.message = message
 
 
-def _api_is_up(port: int) -> bool:
+def api_is_up(port: int) -> bool:
     url = f"http://127.0.0.1:{port}/api/v1/health"
     try:
         httpx.get(url, timeout=1.0, trust_env=False)
@@ -45,6 +49,10 @@ def _api_is_up(port: int) -> bool:
         return False
     except httpx.RequestError:
         return True
+
+
+def _api_is_up(port: int) -> bool:
+    return api_is_up(port)
 
 
 def _integrity_check(db_path: Path) -> bool:
@@ -66,6 +74,64 @@ def _integrity_check(db_path: Path) -> bool:
 def _remove_wal_and_shm(db_path: Path) -> None:
     for suffix in ("-wal", "-shm"):
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+
+def _fsync_file(path: Path) -> None:
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_copy(source: Path, destination: Path) -> None:
+    temp = Path(f"{destination}.restore-tmp")
+    try:
+        shutil.copyfile(source, temp)
+        _fsync_file(temp)
+        os.replace(temp, destination)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _save_sidecar(source: Path) -> Path:
+    for _ in range(100):
+        saved = source.parent / (
+            f".{source.name}.restore-save-{secrets.token_hex(3)}"
+        )
+        if saved.exists():
+            continue
+        shutil.copyfile(source, saved)
+        return saved
+    raise OSError(f"could not allocate a temp path for {source}")
+
+
+def _quarantine_live_files(
+    db_path: Path, saved_sidecars: list[tuple[str, Path]]
+) -> Path:
+    directory = backup_module.backups_dir(db_path)
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = db_path.stem
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    destination: Path | None = None
+    for _ in range(100):
+        suffix = secrets.token_hex(3)
+        candidate = directory / f"{stem}-{timestamp}-pre-restore-{suffix}.db"
+        if not candidate.exists():
+            destination = candidate
+            break
+    if destination is None:
+        raise OSError("could not allocate a collision-free quarantine filename")
+    db_path.replace(destination)
+    for sidecar_suffix, saved in saved_sidecars:
+        Path(f"{db_path}{sidecar_suffix}").unlink(missing_ok=True)
+        saved.replace(Path(f"{destination}{sidecar_suffix}.corrupt"))
+    for sidecar_suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_path}{sidecar_suffix}")
+        if sidecar.exists():
+            sidecar.replace(Path(f"{destination}{sidecar_suffix}.corrupt"))
+    return destination
 
 
 def restore_backup(
@@ -90,23 +156,49 @@ def restore_backup(
         )
 
     pre_restore_path: Path | None = None
+    quarantined_path: Path | None = None
     if db_path.is_file():
+        saved_sidecars: list[tuple[str, Path]] = []
         try:
-            pre_restore_path = backup_module.backup_now(db_path, "pre-restore")
-        except Exception as exc:
-            raise RestoreError(
-                "pre_restore_failed", f"could not write pre-restore backup: {exc}"
-            ) from exc
+            for sidecar_suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{db_path}{sidecar_suffix}")
+                if sidecar.exists():
+                    saved_sidecars.append(
+                        (sidecar_suffix, _save_sidecar(sidecar))
+                    )
+            try:
+                pre_restore_path = backup_module.backup_now(
+                    db_path, "pre-restore"
+                )
+            except Exception as exc:
+                try:
+                    quarantined_path = _quarantine_live_files(
+                        db_path, saved_sidecars
+                    )
+                except OSError as move_exc:
+                    raise RestoreError(
+                        "pre_restore_failed",
+                        f"could not write pre-restore backup ({exc}) and could "
+                        f"not move damaged live files aside ({move_exc})",
+                    ) from move_exc
+                print(
+                    f"pre-restore backup failed ({exc}); moved damaged live "
+                    f"files to {quarantined_path} and continuing with restore"
+                )
+        finally:
+            for _, saved in saved_sidecars:
+                saved.unlink(missing_ok=True)
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     _remove_wal_and_shm(db_path)
-    shutil.copyfile(backup_file, db_path)
+    _atomic_copy(backup_file, db_path)
 
     if _integrity_check(db_path):
         return RestoreResult(
             restored_from=backup_file,
             pre_restore_path=pre_restore_path,
             fell_back_to_pre_restore=False,
+            quarantined_path=quarantined_path,
         )
 
     if pre_restore_path is None:
@@ -116,7 +208,7 @@ def restore_backup(
         )
 
     _remove_wal_and_shm(db_path)
-    shutil.copyfile(pre_restore_path, db_path)
+    _atomic_copy(pre_restore_path, db_path)
     if not _integrity_check(db_path):
         raise RestoreError(
             "pre_restore_integrity_failed",
@@ -126,6 +218,7 @@ def restore_backup(
         restored_from=pre_restore_path,
         pre_restore_path=pre_restore_path,
         fell_back_to_pre_restore=True,
+        quarantined_path=quarantined_path,
     )
 
 
