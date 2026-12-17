@@ -36,6 +36,7 @@ from api.admin.reimport_errors import (
     FixtureHashMismatchError,
     ForeignKeyViolationError,
     OrphansChangedError,
+    OrphansDetectedError,
     OverlayRangeEmptiedError,
     ReimportFailedError,
     RemapConflictError,
@@ -128,7 +129,7 @@ def run_reimport_transaction(
     *,
     project_root: Path,
     db_path: Path,
-    initial_fingerprint: str,
+    initial_fingerprint: str | None,
     sentence_dispositions: Mapping[str, SentenceDisposition | dict[str, object]] | None,
     range_dispositions: Mapping[str, RangeDisposition | dict[str, object]] | None,
 ) -> TransactionOutcome:
@@ -155,7 +156,12 @@ def run_reimport_transaction(
                 raise BackupFailedError(str(exc)) from exc
 
         fresh_set = compute_orphan_set(conn, project_root)
-        if fresh_set.fingerprint != initial_fingerprint:
+        if fresh_set.total > 0 and initial_fingerprint is None:
+            raise OrphansDetectedError(_summary(fresh_set))
+        if (
+            initial_fingerprint is not None
+            and fresh_set.fingerprint != initial_fingerprint
+        ):
             raise OrphansChangedError(_summary(fresh_set))
         if fresh_set.emptied_ranges:
             raise OverlayRangeEmptiedError(

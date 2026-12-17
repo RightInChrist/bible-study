@@ -17,7 +17,9 @@ from fastapi.testclient import TestClient
 import api.admin.reimport as reimport_module
 import api.importer.runner as importer_runner
 from api.admin.orphans import compute_orphan_set
+from api.admin.reimport_errors import OrphansDetectedError
 from api.admin.remap import apply_remap
+from api.admin.transaction import run_reimport_transaction
 from api.db.connection import open_connection
 from api.db.import_lock import acquire_import_lock, import_lock_path
 from api.red_letter.effective import effective_red_letter_set
@@ -1467,3 +1469,350 @@ def test_unattached_text_change_rows_deleted_when_sentence_has_no_target(
         p12_imported_db, "SELECT change_id FROM sentence_text_changes"
     ) == []
 
+
+
+def _gsv_sentence(
+    client: TestClient, chapter: int, sentence_id: str
+) -> dict[str, Any]:
+    response = client.get(f"/api/v1/gsv/{chapter}?format=json")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    by_id = {s["sentence_id"]: s for s in body["sentences"]}
+    return by_id[sentence_id]
+
+
+def test_removed_sentence_remapped_records_remap_row_and_gsv_warning(
+    admin_client: TestClient,
+    imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    old_sentence_id = sentence_id_for_verse(imported_db, 5, 48)
+    target_sentence_id = sentence_id_for_verse(imported_db, 5, 3)
+    seed_candidate(
+        imported_db, sentence_id=old_sentence_id, candidate_id=1301
+    )
+    seed_ranking(imported_db, old_sentence_id)
+    seed_ranking_entry(
+        imported_db,
+        sentence_id=old_sentence_id,
+        position=1,
+        rank=1,
+        candidate_kind="claude",
+        claude_candidate_id=1301,
+    )
+    old_text = _text_for(imported_db, old_sentence_id)
+    remove_sblgnt_verse_line(project_root, "5:48 ")
+
+    summary = _detect(admin_client, writable_headers)
+    orphan = next(
+        o for o in summary["orphan_sentences"]
+        if o["sentence_id_old"] == old_sentence_id
+    )
+    assert orphan["reason"] == "sentence_removed"
+
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        sentence_dispositions={
+            old_sentence_id: {"action": "remap", "to": target_sentence_id},
+        },
+    )
+    assert status == 200, body
+    new_text = _text_for(imported_db, target_sentence_id)
+    assert body["cosmetic_changes"] == []
+    assert body["remap_text_changes"] == [
+        {
+            "sentence_id": target_sentence_id,
+            "sentence_id_old": old_sentence_id,
+            "kind": "remap_text_changed",
+            "old_text": old_text,
+            "new_text": new_text,
+        }
+    ]
+    rows = fetch_all(
+        imported_db,
+        """
+        SELECT sentence_id, kind, old_text, new_text
+        FROM sentence_text_changes
+        """,
+    )
+    assert rows == [
+        (target_sentence_id, "remap_text_changed", old_text, new_text)
+    ]
+
+    sentence = _gsv_sentence(admin_client, 5, target_sentence_id)
+    provenance = sentence["provenance"]
+    assert provenance["kind"] == "claude"
+    changes = provenance["greek_changes"]
+    assert len(changes) == 1
+    assert changes[0]["kind"] == "remap_text_changed"
+    assert changes[0]["old_text"] == old_text
+    assert changes[0]["new_text"] == new_text
+    assert changes[0]["warning"] is True
+    markdown = admin_client.get("/api/v1/gsv/5?format=markdown").text
+    footnote = next(
+        line for line in markdown.splitlines()
+        if line.startswith(f"[^{target_sentence_id}]:")
+    )
+    assert "warning" in footnote.lower()
+
+
+def test_id_remapped_sentence_moved_to_other_target_records_remap_and_warning(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    old_sentence_id = "mat-13-3"
+    target_sentence_id = sentence_id_for_verse(p12_imported_db, 11, 28)
+    seed_candidate(
+        p12_imported_db, sentence_id=old_sentence_id, candidate_id=1302
+    )
+    seed_ranking(p12_imported_db, old_sentence_id)
+    seed_ranking_entry(
+        p12_imported_db,
+        sentence_id=old_sentence_id,
+        position=1,
+        rank=1,
+        candidate_kind="claude",
+        claude_candidate_id=1302,
+    )
+    old_text = _text_for(p12_imported_db, old_sentence_id)
+
+    summary = _detect(admin_client, writable_headers)
+    orphan = next(
+        o for o in summary["orphan_sentences"]
+        if o["sentence_id_old"] == old_sentence_id
+    )
+    assert orphan["reason"] == "sentence_id_remapped"
+    assert orphan["suggested_target"] == "mat-13-2"
+
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        sentence_dispositions={
+            old_sentence_id: {"action": "remap", "to": target_sentence_id},
+        },
+    )
+    assert status == 200, body
+    new_text = _text_for(p12_imported_db, target_sentence_id)
+    assert body["cosmetic_changes"] == []
+    assert body["remap_text_changes"] == [
+        {
+            "sentence_id": target_sentence_id,
+            "sentence_id_old": old_sentence_id,
+            "kind": "remap_text_changed",
+            "old_text": old_text,
+            "new_text": new_text,
+        }
+    ]
+    rows = fetch_all(
+        p12_imported_db,
+        """
+        SELECT sentence_id, kind, old_text, new_text
+        FROM sentence_text_changes
+        """,
+    )
+    assert rows == [
+        (target_sentence_id, "remap_text_changed", old_text, new_text)
+    ]
+
+    sentence = _gsv_sentence(admin_client, 11, target_sentence_id)
+    provenance = sentence["provenance"]
+    assert provenance["kind"] == "claude"
+    changes = provenance["greek_changes"]
+    assert len(changes) == 1
+    assert changes[0]["kind"] == "remap_text_changed"
+    assert changes[0]["old_text"] == old_text
+    assert changes[0]["new_text"] == new_text
+    assert changes[0]["warning"] is True
+    markdown = admin_client.get("/api/v1/gsv/11?format=markdown").text
+    footnote = next(
+        line for line in markdown.splitlines()
+        if line.startswith(f"[^{target_sentence_id}]:")
+    )
+    assert "warning" in footnote.lower()
+
+
+def _punctuation_id_remap(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> tuple[dict[str, Any], str, str]:
+    replace_in_sblgnt_line(project_root, "13:3 ", "λέγων·", "λέγων;")
+    seed_ranking(p12_imported_db, "mat-13-3")
+    old_text = _text_for(p12_imported_db, "mat-13-3")
+    summary = _detect(admin_client, writable_headers)
+    orphan = next(
+        o for o in summary["orphan_sentences"]
+        if o["sentence_id_old"] == "mat-13-3"
+    )
+    assert orphan["reason"] == "sentence_id_remapped"
+    assert orphan["suggested_target"] == "mat-13-2"
+    return summary, old_text, old_text[:-1] + ";"
+
+
+def test_id_remapped_punctuation_moved_to_suggested_keeps_cosmetic_only(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    summary, old_text, new_text = _punctuation_id_remap(
+        admin_client, p12_imported_db, project_root, writable_headers
+    )
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        sentence_dispositions={
+            "mat-13-3": {"action": "remap", "to": "mat-13-2"},
+        },
+    )
+    assert status == 200, body
+    assert body["cosmetic_changes"] == [
+        {
+            "sentence_id": "mat-13-2",
+            "sentence_id_old": "mat-13-3",
+            "old_text": old_text,
+            "new_text": new_text,
+            "kind": "cosmetic",
+        }
+    ]
+    assert body["remap_text_changes"] == []
+    rows = fetch_all(
+        p12_imported_db,
+        """
+        SELECT sentence_id, kind, old_text, new_text
+        FROM sentence_text_changes
+        """,
+    )
+    assert rows == [("mat-13-2", "cosmetic", old_text, new_text)]
+
+
+def test_id_remapped_punctuation_moved_elsewhere_records_remap_no_cosmetic(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    summary, old_text, _ = _punctuation_id_remap(
+        admin_client, p12_imported_db, project_root, writable_headers
+    )
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        sentence_dispositions={
+            "mat-13-3": {"action": "remap", "to": "mat-13-5"},
+        },
+    )
+    assert status == 200, body
+    new_text = _text_for(p12_imported_db, "mat-13-5")
+    assert body["cosmetic_changes"] == []
+    assert body["remap_text_changes"] == [
+        {
+            "sentence_id": "mat-13-5",
+            "sentence_id_old": "mat-13-3",
+            "kind": "remap_text_changed",
+            "old_text": old_text,
+            "new_text": new_text,
+        }
+    ]
+    rows = fetch_all(
+        p12_imported_db,
+        """
+        SELECT sentence_id, kind, old_text, new_text
+        FROM sentence_text_changes
+        """,
+    )
+    assert rows == [("mat-13-5", "remap_text_changed", old_text, new_text)]
+
+
+def test_id_remapped_punctuation_deleted_writes_no_row(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    project_root: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    summary, _, _ = _punctuation_id_remap(
+        admin_client, p12_imported_db, project_root, writable_headers
+    )
+    status, body = _apply(
+        admin_client,
+        writable_headers,
+        summary,
+        sentence_dispositions={"mat-13-3": {"action": "delete"}},
+    )
+    assert status == 200, body
+    assert body["cosmetic_changes"] == []
+    assert body["remap_text_changes"] == []
+    assert fetch_all(
+        p12_imported_db,
+        "SELECT sentence_id, kind FROM sentence_text_changes",
+    ) == []
+
+
+def test_force_without_fingerprint_returns_orphans_detected_and_writes_nothing(
+    admin_client: TestClient,
+    p12_imported_db: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    seed_candidate(p12_imported_db, sentence_id="mat-13-2", candidate_id=1501)
+    before = full_db_dump(p12_imported_db)
+    status, body = _post(admin_client, writable_headers, {"force": True})
+    assert status == 409, body
+    assert body["code"] == "orphans_detected"
+    assert body["details"]["orphan_summary"]["total"] > 0
+    assert full_db_dump(p12_imported_db) == before
+    assert backup_files(p12_imported_db) == []
+
+
+def test_transaction_without_fingerprint_raises_orphans_detected_and_writes_nothing(
+    imported_db: Path,
+    project_root: Path,
+) -> None:
+    come_id = range_id(imported_db, "come-to-me")
+    start_sid, end_sid = fetch_all(
+        imported_db,
+        """
+        SELECT start_sentence_id, end_sentence_id
+        FROM red_letter_source_ranges WHERE source_range_id = ?
+        """,
+        (come_id,),
+    )[0]
+    seed_overlay(
+        imported_db,
+        overlay_id=2101,
+        parent_overlay_id=None,
+        source_range_id=come_id,
+        operation="create",
+        bounds=(
+            str(start_sid),
+            1,
+            str(end_sid),
+            word_count(imported_db, str(end_sid)),
+        ),
+        rejected=False,
+        version=1,
+        origin="manual",
+    )
+    payload = red_letter_fixture_payload(project_root)
+    payload["ranges"] = [payload["ranges"][0]]
+    rewrite_red_letter_fixture(project_root, payload)
+    before = full_db_dump(imported_db)
+
+    with pytest.raises(OrphansDetectedError) as excinfo:
+        run_reimport_transaction(
+            project_root=project_root,
+            db_path=imported_db,
+            initial_fingerprint=None,
+            sentence_dispositions=None,
+            range_dispositions=None,
+        )
+    assert excinfo.value.code == "orphans_detected"
+    assert full_db_dump(imported_db) == before
+    assert backup_files(imported_db) == []

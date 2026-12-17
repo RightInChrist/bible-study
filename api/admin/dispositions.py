@@ -195,24 +195,33 @@ def build_text_change_records(
     plan: DispositionPlan,
     stage: FixtureStage,
 ) -> tuple[list[CosmeticChange], list[RemapTextChangeRecord]]:
-    cosmetics = list(orphan_set.cosmetic_changes)
     stage_by_id = {ref.sentence_id: ref for ref in stage.sentences}
+    orphan_ids = {o.sentence_id_old for o in orphan_set.orphan_sentences}
+    kept_orphan_cosmetics: dict[str, str] = {}
     remap_records: list[RemapTextChangeRecord] = []
     for orphan in orphan_set.orphan_sentences:
         target = plan.remap.get(orphan.sentence_id_old)
         if target is None:
             continue
-        if orphan.reason == "sentence_text_changed":
-            kind: Literal["remap_text_changed", "remap_resegmented"] = (
-                "remap_text_changed"
-            )
-        elif orphan.reason == "sentence_resegmented":
-            kind = "remap_resegmented"
-        else:
-            continue
         new_text = stage_by_id[target].text
         if orphan.old_text == new_text:
             continue
+        orphan_cosmetic = next(
+            (
+                change
+                for change in orphan_set.cosmetic_changes
+                if change.sentence_id_old == orphan.sentence_id_old
+            ),
+            None,
+        )
+        if orphan_cosmetic is not None and orphan_cosmetic.sentence_id == target:
+            kept_orphan_cosmetics[orphan.sentence_id_old] = target
+            continue
+        kind: Literal["remap_text_changed", "remap_resegmented"] = (
+            "remap_resegmented"
+            if orphan.reason == "sentence_resegmented"
+            else "remap_text_changed"
+        )
         remap_records.append(
             RemapTextChangeRecord(
                 sentence_id=target,
@@ -222,6 +231,15 @@ def build_text_change_records(
                 new_text=new_text,
             )
         )
+    cosmetics: list[CosmeticChange] = []
+    for change in orphan_set.cosmetic_changes:
+        if change.sentence_id_old not in orphan_ids:
+            cosmetics.append(change)
+        elif (
+            kept_orphan_cosmetics.get(change.sentence_id_old)
+            == change.sentence_id
+        ):
+            cosmetics.append(change)
     return cosmetics, remap_records
 
 

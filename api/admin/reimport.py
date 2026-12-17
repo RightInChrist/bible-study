@@ -213,6 +213,8 @@ def _preflight(
                 extra={"total": initial_set.total, "stage": "preflight"},
             )
             raise OrphansDetectedError(summary)
+        if orphan_fingerprint is None:
+            raise OrphansDetectedError(summary)
         if orphan_fingerprint != initial_set.fingerprint:
             raise OrphansChangedError(summary)
         stage = load_fixture_stage(project_root)

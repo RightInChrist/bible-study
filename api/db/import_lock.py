@@ -74,6 +74,7 @@ def acquire_run_creation_lock(db_path: Path) -> Iterator[None]:
     finally:
         os.close(fd)
 
+
 def import_lock_is_held(db_path: Path) -> bool:
     """Probe the import lock without leaving it held; creates no lock file."""
     path = import_lock_path(db_path)
