@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,10 +17,9 @@ from bible_readings.schema import (
     SourceDocument,
     missing_listener_fields,
 )
-from bible_readings.store import READING_FILES
+from bible_readings.store import READING_FILES, SENTENCE_ID_RE
 
 
-_SENTENCE_ID_RE = re.compile(r"^mat-(\d+)-(\d+)$")
 _ROOT_ENTRIES = {"data", "recipes", "prompts", ".github", ".git"}
 
 
@@ -315,7 +313,7 @@ def _validate_reading_directory(
                 f"chapter path {chapter}",
             )
         )
-    sentence_match = _SENTENCE_ID_RE.fullmatch(run.match_key.sentence_id)
+    sentence_match = SENTENCE_ID_RE.fullmatch(run.match_key.sentence_id)
     if (
         sentence_match is None
         or int(sentence_match.group(1)) != chapter
@@ -373,6 +371,9 @@ def _scan_data(
     data_dir = root / "data"
     if not _validated_dir(data_dir, "data", problems):
         return
+    # A reading id names one directory across the whole tree; a second copy
+    # under another sentence or chapter makes ReadingStore.get ambiguous.
+    seen_ids: dict[str, list[Path]] = {}
     for chapter_entry in sorted(data_dir.iterdir()):
         if chapter_entry.is_symlink():
             problems.append(Problem(chapter_entry, "symlink not allowed"))
@@ -380,9 +381,16 @@ def _scan_data(
         if not chapter_entry.is_dir():
             problems.append(Problem(chapter_entry, "unexpected file under data/"))
             continue
-        if not chapter_entry.name.isdigit():
+        if (
+            not chapter_entry.name.isdigit()
+            or chapter_entry.name != str(int(chapter_entry.name))
+        ):
             problems.append(
-                Problem(chapter_entry, "unexpected directory under data/: chapter must be a number")
+                Problem(
+                    chapter_entry,
+                    "unexpected directory under data/: chapter must be a "
+                    "number with no leading zero",
+                )
             )
             continue
         chapter = int(chapter_entry.name)
@@ -406,12 +414,23 @@ def _scan_data(
                         Problem(reading_entry, "unexpected file under data/")
                     )
                     continue
+                seen_ids.setdefault(reading_entry.name, []).append(reading_entry)
                 _validate_reading_directory(
                     chapter,
                     sentence_entry.name,
                     reading_entry,
                     recipes,
                     problems,
+                )
+    for reading_id, paths in sorted(seen_ids.items()):
+        if len(paths) > 1:
+            for path in paths:
+                problems.append(
+                    Problem(
+                        path,
+                        f"duplicate reading id {reading_id!r}: found in "
+                        f"{len(paths)} places",
+                    )
                 )
 
 
@@ -424,7 +443,13 @@ def validate(root: Path | str) -> list[Problem]:
     for entry in sorted(root_path.iterdir()):
         # The readings repo also holds its own README and workflow. Neither is
         # read as data; check --base still refuses a PR that changes them.
-        if entry.name in (".git", ".github", "README.md"):
+        if entry.name in (".git", ".github"):
+            continue
+        if (
+            entry.name == "README.md"
+            and entry.is_file()
+            and not entry.is_symlink()
+        ):
             continue
         if entry.name not in _ROOT_ENTRIES:
             problems.append(

@@ -64,6 +64,19 @@ def check_against_base(root: Path | str, base: str) -> list[Problem]:
     if not root_path.exists() or not root_path.is_dir():
         return [Problem(root_path, "root directory does not exist")]
 
+    # Compare with the fork point, so a branch behind its base doesn't see the
+    # base's newer readings as deletions.
+    merge_base = _git(root_path, ["merge-base", base, "HEAD"])
+    if merge_base.returncode != 0:
+        return [
+            Problem(
+                root_path,
+                f"git merge-base {base!r} HEAD failed: "
+                f"{merge_base.stderr.strip()}",
+            )
+        ]
+    base = merge_base.stdout.strip()
+
     statuses, git_problems = _changed_paths(root_path, base)
     problems.extend(git_problems)
 

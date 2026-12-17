@@ -87,3 +87,14 @@ def test_store_add_refuses_to_overwrite_existing_reading(tmp_path: Path) -> None
 
     assert reading_path.read_bytes() == before
     assert ReadingStore(root).get(reading_id).reading.english == "The first English."
+
+
+def test_store_add_refuses_sentence_id_from_another_chapter(tmp_path: Path) -> None:
+    root = tmp_path / "readings"
+    prompt_sha = write_prompt(root)
+    recipe = make_recipe(prompt_sha256=prompt_sha)
+    entry = make_entry(root, recipe=recipe, sentence_id="mat-6-4", chapter=5)
+
+    with pytest.raises(ReadingStoreError, match="does not agree with chapter"):
+        ReadingStore(root).add(entry)
+    assert not (root / "data").exists()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ from bible_readings.schema import (
 
 
 READING_FILES = ("reading.json", "source.json", "run.json")
+SENTENCE_ID_RE = re.compile(r"^mat-(\d+)-(\d+)$")
 
 
 class ReadingStoreError(Exception):
@@ -152,6 +154,12 @@ class ReadingStore:
             reading.run.match_key.sentence_id, "sentence id"
         )
         chapter = reading.run.match_key.verse_range.start_chapter
+        sentence_match = SENTENCE_ID_RE.fullmatch(sentence_id)
+        if sentence_match is None or int(sentence_match.group(1)) != chapter:
+            raise ReadingStoreError(
+                f"sentence id {sentence_id!r} does not agree with chapter "
+                f"{chapter}"
+            )
         directory = (
             self.root / "data" / str(chapter) / sentence_id / reading_id
         )
@@ -240,7 +248,14 @@ class ReadingStore:
                 for reading_dir in sorted(sentence_dir.iterdir()):
                     if not reading_dir.is_dir():
                         continue
-                    record = self._load_record(reading_dir)
+                    try:
+                        record = self._load_record(reading_dir)
+                    except ReadingStoreError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - name the directory
+                        raise ReadingStoreError(
+                            f"cannot load reading {reading_dir}: {exc}"
+                        ) from exc
                     if recipe is not None and (
                         record.recipe_id != recipe
                         and record.recipe.name != recipe

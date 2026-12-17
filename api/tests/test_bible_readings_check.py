@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -281,3 +282,55 @@ def test_twenty_branches_merge_in_two_orders_to_the_same_tree(tmp_path: Path) ->
         if path.is_dir()
     ]
     assert len(reading_dirs) == 40
+
+
+def test_validate_fails_for_reading_id_reused_under_another_sentence(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "readings"
+    make_valid_root(root)
+
+    copy_dir = root / "data" / "5" / "mat-5-5" / _READING_DIR.name
+    shutil.copytree(root / _READING_DIR, copy_dir)
+    run_path = copy_dir / "run.json"
+    payload = read_json(run_path)
+    payload["match_key"]["sentence_id"] = "mat-5-5"
+    run_path.write_bytes(json_file_bytes(payload))
+
+    problems = validate(root)
+    text = "\n".join(str(p) for p in problems).lower()
+    assert "duplicate reading id" in text, text
+    assert str(copy_dir).lower() in text
+    assert str(root / _READING_DIR).lower() in text
+
+
+def test_validate_fails_for_zero_padded_chapter_directory(tmp_path: Path) -> None:
+    root = tmp_path / "readings"
+    make_valid_root(root)
+    (root / "data" / "5").rename(root / "data" / "05")
+
+    problems = validate(root)
+    text = "\n".join(str(p) for p in problems).lower()
+    assert "no leading zero" in text, text
+
+
+def test_validate_skips_readme_only_when_it_is_a_regular_file(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "readings"
+    make_valid_root(root)
+    (root / "README.md").mkdir()
+
+    assert any("unexpected entry" in str(p) for p in validate(root))
+
+
+def test_check_base_ignores_newer_readings_on_the_base(tmp_path: Path) -> None:
+    root, _base = _base_repo(tmp_path)
+    git(root, "checkout", "-q", "-b", "pr")
+    git(root, "checkout", "-q", "main")
+    add_reading(root, reading_id="20261217T102031Z-0000abce")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "newer reading on main")
+    git(root, "checkout", "-q", "pr")
+
+    assert check_against_base(root, "main") == []
