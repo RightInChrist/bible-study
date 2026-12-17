@@ -29,6 +29,16 @@ export function ChapterSummaryDisplay({ summary }: Props) {
       data-testid="chapter-summary"
       data-summary-id={summary.summary_id}
     >
+      {summary.candidates_drawn_on === 0 ? (
+        <div
+          className="chapter-summary__notice"
+          data-testid="chapter-summary__zero-candidates"
+          role="status"
+        >
+          drew on 0 candidates — regenerate?
+        </div>
+      ) : null}
+
       {s.summary ? (
         <p
           className="chapter-summary__overview"

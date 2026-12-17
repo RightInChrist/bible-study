@@ -72,6 +72,7 @@ function fakeRanking(overrides: Partial<RankingResponse> = {}): RankingResponse 
           candidate_text: "The poor in spirit are happy …",
           source_snapshot_hash: "h",
           hidden_bool: false,
+          sources_seen: ["SBLGNT", "Byzantine"],
         },
       },
     ],

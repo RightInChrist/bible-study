@@ -4,7 +4,7 @@ dist.tmp/
 dist.bak/
 
 # Runtime data (gitignored per Hard decision #7 — SQLite is rebuildable)
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm

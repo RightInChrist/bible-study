@@ -58,6 +58,7 @@ const SUMMARY_RESPONSE = {
   generated_at: "2026-05-08T13:00:00Z",
   run_id: "run-abc",
   candidate_ids_consulted: [42, 43],
+  candidates_drawn_on: 2,
   hidden_bool: false,
 };
 

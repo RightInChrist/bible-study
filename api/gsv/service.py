@@ -38,6 +38,7 @@ import json
 import sqlite3
 from typing import Any
 
+from api.claude.sources_seen import sources_seen_from_json
 from api.gsv.errors import GsvChapterOutOfRangeError, UnresolvedTiesError
 from api.gsv.schemas import (
     ClaudeWinner,
@@ -115,12 +116,27 @@ def _claude_candidate_row(
 ) -> sqlite3.Row | None:
     return conn.execute(
         """
-        SELECT candidate_id, sentence_id, style_prompt_version, source_set_id,
-               model, generated_at, candidate_text
-        FROM claude_candidates WHERE candidate_id = ?
+        SELECT cc.candidate_id, cc.sentence_id, cc.style_prompt_version,
+               cc.source_set_id, cc.model, cc.generated_at, cc.candidate_text,
+               cc.source_snapshot_hash,
+               ss.payload_json AS snapshot_payload_json
+        FROM claude_candidates cc
+        LEFT JOIN source_snapshots ss
+          ON ss.snapshot_hash = cc.source_snapshot_hash
+        WHERE cc.candidate_id = ?
         """,
         (candidate_id,),
     ).fetchone()
+
+
+def _candidate_sources_seen(cand: sqlite3.Row | None) -> list[str]:
+    if cand is None:
+        return []
+    try:
+        payload_json = cand["snapshot_payload_json"]
+    except (IndexError, KeyError):
+        payload_json = None
+    return sources_seen_from_json(payload_json)
 
 
 def _english_from_candidate_text(candidate_text: str) -> str:
@@ -184,6 +200,7 @@ def _row_to_winner(row: sqlite3.Row, conn: sqlite3.Connection) -> SingleWinner:
             source_set_id="SBLGNT_ONLY",
             model="",
             generated_at="",
+            sources_seen=[],
         )
     return ClaudeWinner(
         candidate_id=int(cand["candidate_id"]),
@@ -191,6 +208,7 @@ def _row_to_winner(row: sqlite3.Row, conn: sqlite3.Connection) -> SingleWinner:
         source_set_id=cand["source_set_id"],
         model=cand["model"],
         generated_at=cand["generated_at"],
+        sources_seen=_candidate_sources_seen(cand),
     )
 
 
@@ -236,6 +254,7 @@ def _tie_break_winner(
             source_set_id="SBLGNT_ONLY",
             model="",
             generated_at="",
+            sources_seen=[],
         )
     return ClaudeWinner(
         candidate_id=int(cand["candidate_id"]),
@@ -243,6 +262,7 @@ def _tie_break_winner(
         source_set_id=cand["source_set_id"],
         model=cand["model"],
         generated_at=cand["generated_at"],
+        sources_seen=_candidate_sources_seen(cand),
     )
 
 
@@ -279,6 +299,7 @@ def _tied_against_from_json(
                             source_set_id="SBLGNT_ONLY",
                             model="",
                             generated_at="",
+                            sources_seen=[],
                         )
                     )
                 else:
@@ -289,6 +310,7 @@ def _tied_against_from_json(
                             source_set_id=cand["source_set_id"],
                             model=cand["model"],
                             generated_at=cand["generated_at"],
+                            sources_seen=_candidate_sources_seen(cand),
                         )
                     )
     return out
@@ -334,6 +356,7 @@ def _winner_to_provenance(
         source_set_id=winner.source_set_id,
         model=winner.model,
         generated_at=winner.generated_at,
+        sources_seen=winner.sources_seen,
     )
 
 
@@ -651,6 +674,10 @@ def render_markdown(response: GsvChapterResponse) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _sources_seen_note(sources_seen: list[str]) -> str:
+    return f"sources seen: {', '.join(sources_seen) if sources_seen else 'none'}"
+
+
 def _provenance_footnote(provenance: GsvProvenance) -> str:
     kind = provenance.kind  # type: ignore[attr-defined]
     if kind == "translation":
@@ -659,7 +686,8 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
         return (
             f"claude / {provenance.model} / "  # type: ignore[attr-defined]
             f"{provenance.style_prompt_version} / "  # type: ignore[attr-defined]
-            f"{provenance.source_set_id} / "  # type: ignore[attr-defined]
+            f"{provenance.source_set_id} "  # type: ignore[attr-defined]
+            f"[{_sources_seen_note(provenance.sources_seen)}] / "  # type: ignore[attr-defined]
             f"{provenance.generated_at}"  # type: ignore[attr-defined]
         )
     if kind == "tie-broken":
@@ -669,7 +697,9 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
         else:
             inner = (
                 f"claude / {winner.model} / {winner.style_prompt_version} / "
-                f"{winner.source_set_id} / {winner.generated_at}"
+                f"{winner.source_set_id} "
+                f"[{_sources_seen_note(winner.sources_seen)}] / "
+                f"{winner.generated_at}"
             )
         return (
             f"tie-broken (resolved {provenance.resolved_at}) winner: {inner}"  # type: ignore[attr-defined]
@@ -680,6 +710,9 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
             if isinstance(entry, TranslationWinner):
                 names.append(f"{entry.name}@{entry.verse_range}")
             else:
-                names.append(f"claude#{entry.candidate_id}")
+                names.append(
+                    f"claude#{entry.candidate_id} "
+                    f"[{_sources_seen_note(entry.sources_seen)}]"
+                )
         return f"unresolved tie among: {', '.join(names)}"
     return "unranked (no ranking saved yet)"

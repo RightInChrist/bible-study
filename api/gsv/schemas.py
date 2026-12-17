@@ -56,6 +56,7 @@ class ClaudeWinner(BaseModel):
     source_set_id: SourceSetId
     model: str
     generated_at: str
+    sources_seen: list[str] = Field(default_factory=list)
 
 
 SingleWinner = Annotated[
@@ -84,6 +85,7 @@ class GsvClaudeProvenance(BaseModel):
     source_set_id: SourceSetId
     model: str
     generated_at: str
+    sources_seen: list[str] = Field(default_factory=list)
 
 
 class GsvTieEntry(BaseModel):

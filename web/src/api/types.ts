@@ -234,6 +234,7 @@ export type StylePromptVersion =
   | "dynamic-v1"
   | "plainspoken-v1"
   | "first-century-jewish-v1"
+  | "first-century-jewish-v2"
   | "chapter-summary-v1";
 
 export interface FirstCenturyJewishCandidate {
@@ -261,6 +262,7 @@ export interface CandidateResponse {
   source_snapshot_hash: string;
   hidden_bool: boolean;
   latency_ms?: number | null;
+  sources_seen: string[];
 }
 
 export interface SentenceCandidatesResponse {
@@ -375,6 +377,7 @@ export interface ClaudeWinner {
   source_set_id: SourceSetId;
   model: string;
   generated_at: string;
+  sources_seen: string[];
 }
 
 export type SingleWinner = TranslationWinner | ClaudeWinner;
@@ -392,6 +395,7 @@ export interface GsvClaudeProvenance {
   source_set_id: SourceSetId;
   model: string;
   generated_at: string;
+  sources_seen: string[];
 }
 
 export interface GsvTieProvenance {
@@ -671,6 +675,7 @@ export interface ChapterSummaryResponse {
   generated_at: string;
   run_id?: string | null;
   candidate_ids_consulted: number[];
+  candidates_drawn_on: number;
   hidden_bool: boolean;
 }
 

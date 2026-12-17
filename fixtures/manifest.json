@@ -109,6 +109,12 @@
       "sha256": "95f34464eeddb2a2ce8bd00b9dfab2f770b7e9a3b22d7ec9a2be9e65f40150e2"
     },
     {
+      "name": "first-century-jewish",
+      "version": "first-century-jewish-v2",
+      "path": "fixtures/prompts/first-century-jewish-v2.md",
+      "sha256": "a0c9e4bb209395a1456207c88f5157bf0bb4794d9624cc8ef0a5444bf3ffe88e"
+    },
+    {
       "name": "chapter-summary",
       "version": "chapter-summary-v1",
       "path": "fixtures/prompts/chapter-summary-v1.md",

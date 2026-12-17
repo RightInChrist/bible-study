@@ -28,7 +28,7 @@ Slice 2 lifts that stub to **full Matthew (28 chapters)**:
   `GET /api/v1/sentences?chapter=N`,
   `GET /api/v1/sentences/{sentence_id}/parallel`.
 - pytest suite covering the slice's invariants.
-- Eval fixture (`evals/fixtures/bible.json` in `pagehub-io/platform`) registered with the local
+- Eval fixture (`evals/fixtures/on-demand/bible.json` in `pagehub-io/platform`) registered with the local
   evals harness at `http://localhost:4002`.
 
 Deferred to follow-up slices: write endpoints (rankings / overlays /
@@ -156,7 +156,19 @@ after manually diffing the upstream changes.
 - Server refuses to start if `BIND_HOST` is not loopback, unless
   `BIND_HOST_ALLOW_NON_LOCAL=1` is set explicitly.
 
-## Eval seed
+## Evals
+
+Without Docker, on a copy of your database (nothing in `data/` is written):
+
+```bash
+PLATFORM_DIR=<platform checkout on master> scripts/run-evals.sh $(git rev-parse HEAD) bible-study-import
+PLATFORM_DIR=<platform checkout on master> scripts/run-evals.sh $(git rev-parse HEAD) bible-study-admin-reimport-and-build
+```
+
+The script refuses the other two collections, `bible-study-run` and `bible-study-run-context-window`,
+because they spend real Claude usage.
+
+Against a running evals service instead:
 
 ```bash
 # Start the API via the launcher (settings validator + opt-in env var fire here;

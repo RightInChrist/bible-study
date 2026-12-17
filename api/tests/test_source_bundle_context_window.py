@@ -10,7 +10,7 @@ block containing N preceding and N following sentences. Tests:
   - window spans chapter boundaries
   - focal sentence does not appear in its own context
   - settings override changes the count
-  - adjacent shape carries text_sblgnt + bsb_text + is_red_letter
+  - adjacent shape carries text_sblgnt + optional english_text/english_source + is_red_letter
   - canonical-JSON hash distinguishes different window sizes (dedup)
 """
 from __future__ import annotations
@@ -167,16 +167,22 @@ def test_window_size_configurable(imported_db: Path, monkeypatch) -> None:
 
 
 def test_adjacent_carries_bsb_and_red_letter(imported_db: Path) -> None:
-    """Adjacent entries include readable English (BSB) and red-letter flag."""
+    """Adjacent entries include readable English when the source set has it."""
     # mat-5-4 is the first beatitude (Matt 5:3); narrator framing precedes.
-    bundle = _resolve(imported_db, sentence_id="mat-5-4", wants_context_window=True)
+    bundle = _resolve(
+        imported_db,
+        sentence_id="mat-5-4",
+        wants_context_window=True,
+        source_set_id="GREEK_PLUS_BSB",
+    )
     assert bundle.adjacent_context is not None
-    # bsb_text populated for at least one neighbour.
+    # english_text populated for at least one neighbour, with its source named.
     bsb_present = [
         adj for adj in bundle.adjacent_context.before + bundle.adjacent_context.after
-        if adj.bsb_text
+        if adj.english_text
     ]
-    assert bsb_present, "expected at least one adjacent with bsb_text"
+    assert bsb_present, "expected at least one adjacent with english_text"
+    assert all(adj.english_source == "BSB" for adj in bsb_present)
     # is_red_letter is exercised both ways — narrator framing before the
     # first beatitude should be False; subsequent beatitudes True.
     flags = {

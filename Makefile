@@ -53,10 +53,12 @@ test-api:
 test-web:
 	cd web && npm test
 
+PLATFORM_DIR ?= $(HOME)/github/pagehub-io/platform
+
 seed-evals:
 	@curl -sf http://localhost:4002/health > /dev/null || \
 		(echo "evals service at http://localhost:4002 is not reachable; start it before seeding" && exit 1)
-	$(PYTHON) ~/github/pagehub-io/platform/evals/tools/import_fixtures.py ~/github/pagehub-io/platform/evals/fixtures/bible.json
+	$(PYTHON) $(PLATFORM_DIR)/evals/tools/import_fixtures.py $(PLATFORM_DIR)/evals/fixtures/on-demand/bible.json
 
 backup:
 	$(PYTHON) -m scripts.backup_db

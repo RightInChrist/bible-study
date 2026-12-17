@@ -25,6 +25,7 @@ const baseSummary: ChapterSummaryResponse = {
   generated_at: "2026-05-08T12:00:00Z",
   run_id: "run-1",
   candidate_ids_consulted: [],
+  candidates_drawn_on: 2,
   hidden_bool: false,
 };
 
@@ -33,6 +34,24 @@ function renderInRouter(ui: React.ReactNode) {
 }
 
 describe("ChapterSummaryDisplay", () => {
+  it("shows the drew on 0 candidates notice when candidates_drawn_on is 0", () => {
+    renderInRouter(
+      <ChapterSummaryDisplay
+        summary={{ ...baseSummary, candidates_drawn_on: 0 }}
+      />,
+    );
+    expect(
+      screen.getByTestId("chapter-summary__zero-candidates"),
+    ).toHaveTextContent("drew on 0 candidates — regenerate?");
+  });
+
+  it("does not show the zero-candidates notice when candidates were drawn on", () => {
+    renderInRouter(<ChapterSummaryDisplay summary={baseSummary} />);
+    expect(
+      screen.queryByTestId("chapter-summary__zero-candidates"),
+    ).toBeNull();
+  });
+
   it("does not crash on empty structured payload", () => {
     renderInRouter(<ChapterSummaryDisplay summary={baseSummary} />);
     // No labelled sections should render.

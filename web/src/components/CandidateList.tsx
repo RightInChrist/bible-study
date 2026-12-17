@@ -21,6 +21,7 @@ import type {
   CandidateResponse,
   FirstCenturyJewishCandidate,
 } from "../api/types";
+import { SourcesSeen } from "./SourcesSeen";
 
 interface Props {
   sentenceId: string;
@@ -80,7 +81,16 @@ function CandidateRow({ candidate }: { candidate: CandidateResponse }) {
         <div className="candidate-list__text">{candidate.candidate_text}</div>
       )}
       <div className="candidate-list__provenance" title={provenance}>
-        {provenance}
+        <span>
+          claude · {candidate.style_prompt_version} · {candidate.source_set_id}
+        </span>{" "}
+        <SourcesSeen
+          sources={candidate.sources_seen}
+          testId="candidate-sources-seen"
+        />
+        <span>
+          {" "}· {candidate.model} · {candidate.generated_at}
+        </span>
       </div>
     </div>
   );
