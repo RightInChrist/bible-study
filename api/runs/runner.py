@@ -224,7 +224,8 @@ def _expand_scope(conn: sqlite3.Connection, scope: RunScope) -> list[str]:
             SELECT s.sentence_id
             FROM sentences s
             WHERE NOT EXISTS (
-              SELECT 1 FROM rankings r WHERE r.sentence_id = s.sentence_id
+              SELECT 1 FROM ranking_entries re
+              WHERE re.sentence_id = s.sentence_id
             )
             ORDER BY s.chapter, s.ordinal_in_chapter
             """

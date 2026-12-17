@@ -182,7 +182,9 @@ export const SentenceRow = forwardRef<HTMLDivElement, Props>(function SentenceRo
 function RankAffordance({ sentenceId }: { sentenceId: string }) {
   const ranking = useRanking(sentenceId);
   const hasSavedRanking =
-    ranking.data !== undefined && ranking.data.version > 0;
+    ranking.data !== undefined &&
+    ranking.data.version > 0 &&
+    ranking.data.entries.length > 0;
   return (
     <div className="rank-affordance" data-testid="rank-affordance">
       <Link

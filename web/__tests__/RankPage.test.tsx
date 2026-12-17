@@ -164,7 +164,7 @@ type PutHandler = (
   sentenceId: string,
   body: RankingWriteRequest,
   headers: Headers,
-) => HandlerResult;
+) => HandlerResult | Promise<HandlerResult>;
 type HideHandler = (
   sentenceId: string,
   body: HideComboRequest,
@@ -211,7 +211,7 @@ function mountFetch(opts: MockOpts = {}): ReturnType<typeof vi.fn> {
         const body = init?.body
           ? (JSON.parse(init.body as string) as RankingWriteRequest)
           : { entries: [], notes: null };
-        const result = opts.putHandler(id, body, headers);
+        const result = await opts.putHandler(id, body, headers);
         return jsonResponse(result.json, result.status);
       }
       if (sentenceIdFrom(url, "hidden-combos") !== null && method === "POST") {
@@ -792,6 +792,113 @@ describe("RankPage keyboard and hide", () => {
       expect(screen.queryByTestId("unranked-card")).not.toBeInTheDocument(),
     );
     expect(hideHandler).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an edit made while a PUT is pending and sends the newer order next", async () => {
+    let sentBody: RankingWriteRequest = { entries: [], notes: null };
+    let resolveFirst: (result: HandlerResult) => void = () => undefined;
+    const firstPending = new Promise<HandlerResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let callCount = 0;
+    const putHandler = vi.fn(
+      (id: string, body: RankingWriteRequest, headers: Headers) => {
+        callCount += 1;
+        if (callCount === 1) {
+          sentBody = body;
+          return firstPending;
+        }
+        return echoPut(id, body, headers);
+      },
+    );
+    const fetchMock = mountFetch({ putHandler });
+    renderRank();
+    await screen.findByTestId("unranked-list");
+    await addUnranked(BSB_TEXT);
+    await addUnranked(BLB_TEXT);
+    await userEvent.click(screen.getByTestId("rank-savebar__save"));
+    await waitFor(() => expect(putHandler).toHaveBeenCalledOnce());
+    expect(rankedCardTexts()).toEqual([BSB_TEXT, BLB_TEXT]);
+
+    fireEvent.keyDown(window, { key: " " });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(rankedCardTexts()).toEqual([BLB_TEXT, BSB_TEXT]);
+
+    await act(async () => {
+      resolveFirst(
+        echoPut("mat-5-3", sentBody, new Headers({ "If-Match": "0" })),
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(rankedCardTexts()).toEqual([BLB_TEXT, BSB_TEXT]);
+    expect(screen.getByTestId("rank-savebar__status")).toHaveTextContent(
+      "unsaved changes",
+    );
+
+    await userEvent.click(screen.getByTestId("rank-savebar__save"));
+    await waitFor(() => expect(putHandler).toHaveBeenCalledTimes(2));
+    const [, init] = getPutCalls(fetchMock)[1];
+    expect(new Headers(init.headers).get("If-Match")).toBe("1");
+    const body = JSON.parse(init.body as string) as RankingWriteRequest;
+    expect(body.entries.map((e) => e.candidate_ref)).toEqual([
+      { kind: "translation", name: "BLB", verse_range: "5:3" },
+      { kind: "translation", name: "BSB", verse_range: "5:3" },
+    ]);
+  });
+
+  it("stays on the page when → was pressed and the draft changed while the PUT was pending", async () => {
+    const bsbEntry: RankingEntry = {
+      position: 1,
+      rank: 1,
+      tied_with_above: false,
+      candidate_ref: { kind: "translation", name: "BSB", verse_range: "5:3" },
+    };
+    let sentBody: RankingWriteRequest = { entries: [], notes: null };
+    let resolveFirst: (result: HandlerResult) => void = () => undefined;
+    const firstPending = new Promise<HandlerResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let callCount = 0;
+    const putHandler = vi.fn(
+      (id: string, body: RankingWriteRequest, headers: Headers) => {
+        callCount += 1;
+        if (callCount === 1) {
+          sentBody = body;
+          return firstPending;
+        }
+        return echoPut(id, body, headers);
+      },
+    );
+    mountFetch({
+      rankings: { "mat-5-3": { version: 0, entries: [bsbEntry] } },
+      putHandler,
+    });
+    renderRank();
+    await screen.findByTestId("unranked-list");
+    expect(rankedCardTexts()).toEqual([BSB_TEXT]);
+    await addUnranked(BLB_TEXT);
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() => expect(putHandler).toHaveBeenCalledOnce());
+
+    const notes = screen.getByTestId("rank-notes__textarea");
+    await userEvent.click(notes);
+    await userEvent.type(notes, "typed while saving");
+
+    await act(async () => {
+      resolveFirst(
+        echoPut("mat-5-3", sentBody, new Headers({ "If-Match": "0" })),
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(screen.getByTestId("rank-reference")).toHaveTextContent("mat-5-3");
+    expect(rankedCardTexts()).toEqual([BSB_TEXT, BLB_TEXT]);
+    expect(notes).toHaveValue("typed while saving");
+    expect(screen.getByTestId("rank-savebar__status")).toHaveTextContent(
+      "unsaved changes",
+    );
   });
 
   it("hiding one of two candidates of the same combination drops both and keeps other unsaved edits", async () => {

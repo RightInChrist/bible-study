@@ -5,9 +5,11 @@
  * - moveEntry produces a new normalised order
  * - tie toggle on the second card produces shared-rank semantics
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
 
 import {
+  CandidateList,
   candidateRefKey,
   moveEntry,
   normalizeEntries,
@@ -75,5 +77,31 @@ describe("candidateRefKey", () => {
     expect(candidateRefKey({ kind: "claude", candidate_id: 42 })).toBe(
       "claude:42",
     );
+  });
+});
+
+describe("CandidateList list role", () => {
+  function renderList(entries: RankingEntry[]): void {
+    render(
+      <CandidateList
+        entries={entries}
+        cardLookup={new Map()}
+        focusedIndex={0}
+        onFocusIndex={vi.fn()}
+        onChange={vi.fn()}
+        onHide={vi.fn()}
+      />,
+    );
+  }
+
+  it("does not put role=list on the container while it is empty", () => {
+    renderList([]);
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.getByTestId("rank-list")).not.toHaveAttribute("role");
+  });
+
+  it("keeps role=list when it has ranked entries", () => {
+    renderList([trEntry("BSB", 1)]);
+    expect(screen.getByRole("list")).toBe(screen.getByTestId("rank-list"));
   });
 });

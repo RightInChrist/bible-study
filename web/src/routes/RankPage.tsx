@@ -207,6 +207,11 @@ function RankEditor({
   const saveInFlightRef = useRef<boolean>(false);
   const unrankedDragRef = useRef<string | null>(null);
   const [knownServer, setKnownServer] = useState<RankingResponse>(server);
+  const latestDraftRef = useRef<{ entries: RankingEntry[]; notes: string }>({
+    entries: draftEntries,
+    notes: draftNotes,
+  });
+  latestDraftRef.current = { entries: draftEntries, notes: draftNotes };
 
   // If a background refetch brings new server state, adopt it when the
   // draft is clean; when dirty keep the draft and its older version so
@@ -286,19 +291,31 @@ function RankEditor({
       saveInFlightRef.current = true;
       setIsSaving(true);
       try {
+        const sentEntries = draftEntries;
+        const sentNotes = draftNotes;
         const result = await saveMutation.mutateAsync({
           sentenceId,
           version: serverVersion,
           body: {
-            entries: draftEntries,
-            notes: draftNotes === "" ? null : draftNotes,
+            entries: sentEntries,
+            notes: sentNotes === "" ? null : sentNotes,
           },
         });
+        const latest = latestDraftRef.current;
+        const entriesUnchanged = entriesEqual(latest.entries, sentEntries);
+        const notesUnchanged = latest.notes === sentNotes;
         setServerVersion(result.version);
-        setDraftEntries(result.entries);
-        setDraftNotes(result.notes ?? "");
+        if (entriesUnchanged) {
+          setDraftEntries(result.entries);
+        }
+        if (notesUnchanged) {
+          setDraftNotes(result.notes ?? "");
+        }
         setLastSavedAt(new Date().toISOString());
         setConflict(null);
+        if (!entriesUnchanged || !notesUnchanged) {
+          return;
+        }
         if (after === "next" && nextSentenceId) {
           navigate(`/sentence/${nextSentenceId}/rank`);
         } else if (after === "prev" && prevSentenceId) {

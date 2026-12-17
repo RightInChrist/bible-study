@@ -26,6 +26,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.db.connection import open_connection
+from api.runs.runner import _expand_scope
+from api.runs.schemas import AllUnrankedRedLetterScope
 
 
 def _find_sentence_id(client: TestClient, chapter: int, start_verse: int) -> str:
@@ -151,6 +153,54 @@ def test_put_ranking_creates_with_version_1(
     assert len(body["entries"]) == 2
     assert body["entries"][0]["candidate_ref"]["name"] == "BSB"
     assert body["entries"][1]["candidate_ref"]["name"] == "BLB"
+
+
+def test_unranked_scope_includes_notes_only_and_excludes_ranked(
+    client: TestClient,
+    imported_db: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    notes_only_id = _find_sentence_id(client, 5, 3)
+    ranked_id = _find_sentence_id(client, 5, 4)
+
+    notes_only = client.put(
+        f"/api/v1/sentences/{notes_only_id}/ranking",
+        json={"entries": [], "notes": "just a note"},
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert notes_only.status_code == 200, notes_only.text
+    assert notes_only.json()["entries"] == []
+
+    ranked = client.put(
+        f"/api/v1/sentences/{ranked_id}/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:4",
+                    },
+                }
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    assert len(ranked.json()["entries"]) == 1
+
+    conn = open_connection(imported_db)
+    try:
+        scope_ids = _expand_scope(conn, AllUnrankedRedLetterScope())
+    finally:
+        conn.close()
+
+    assert notes_only_id in scope_ids
+    assert ranked_id not in scope_ids
 
 
 def test_put_ranking_with_stale_version_returns_409_with_current_state(
