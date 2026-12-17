@@ -532,6 +532,10 @@ def _classify_ranges(
     for row in range_rows:
         head = heads.get(row.source_range_id)
         if row.range_key not in new_ranges:
+            # A range retired by an earlier reject disposition has been
+            # answered; it is not an orphan again on later reimports.
+            if row.retired_at is not None:
+                continue
             if head is not None:
                 orphans.append(
                     OrphanRange(

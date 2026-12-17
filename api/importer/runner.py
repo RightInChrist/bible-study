@@ -193,8 +193,8 @@ def _sync_red_letter_source_ranges(
     """UPSERT ranges by range_key, keeping source_range_id stable.
 
     A key missing from the fixture deletes its row only when no overlay chain
-    references it; a range with a chain is never deleted (part 2 replaces this
-    refusal with range dispositions).
+    references it. A range with a chain is never deleted: if it was already
+    retired by a reject disposition, leave it; otherwise refuse.
     """
     fixture_keys = {str(row[7]) for row in red_letter_rows}
     for row in red_letter_rows:
@@ -217,7 +217,8 @@ def _sync_red_letter_source_ranges(
             row,
         )
     existing = conn.execute(
-        "SELECT source_range_id, range_key FROM red_letter_source_ranges"
+        "SELECT source_range_id, range_key, retired_at "
+        "FROM red_letter_source_ranges"
     ).fetchall()
     for existing_row in existing:
         range_key = existing_row["range_key"]
@@ -229,6 +230,8 @@ def _sync_red_letter_source_ranges(
             (source_range_id,),
         ).fetchone()
         if chain is not None:
+            if existing_row["retired_at"] is not None:
+                continue
             raise FixtureImportError(
                 code="source_range_removed_with_chain",
                 message=(
@@ -288,13 +291,18 @@ def _build_sentences(
 def import_fixtures(
     project_root: Path,
     *,
+    conn: sqlite3.Connection | None = None,
     db_path: Path | None = None,
 ) -> ImportResult:
     """Run the full import. Atomic-or-nothing — on any error, rolls back.
 
-    The transaction is ``BEGIN IMMEDIATE`` so concurrent writers
-    serialize cleanly under WAL (Reliability §OCC).
+    When ``conn`` is supplied the caller owns the transaction: this function
+    runs inside its open transaction and never begins, commits or rolls back.
+    Called raw (no ``conn``), it opens its own connection and transaction and
+    refuses with ``dependent_work_present`` on a DB that has dependent work.
     """
+    if conn is not None and db_path is not None:
+        raise ValueError("pass conn or db_path, not both")
     started = time.monotonic()
     manifest_path = project_root / "fixtures" / "manifest.json"
     manifest = load_manifest(manifest_path)
@@ -361,8 +369,6 @@ def import_fixtures(
         red_letters_text, sentence_index, imported_at
     )
 
-    # Style prompts: read each fixture file, parse the front-matter, and
-    # build the row tuples. The manifest already validated the SHA-256.
     prompt_rows: list[tuple[object, ...]] = []
     for prompt_entry in manifest.prompts:
         prompt_path = project_root / prompt_entry.path
@@ -385,41 +391,26 @@ def import_fixtures(
             )
         )
 
-    conn = open_connection(db_path)
+    owns_connection = conn is None
+    if conn is None:
+        conn = open_connection(db_path)
+    if owns_connection:
+        from api.db.backup import has_dependent_work
+
+        if has_dependent_work(conn):
+            conn.close()
+            raise FixtureImportError(
+                code="dependent_work_present",
+                message=(
+                    "database has dependent work; run the reimport service so "
+                    "dispositions and backups are handled"
+                ),
+            )
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        # Defer FK checks until COMMIT. Without this the
-        # ``DELETE FROM sentences`` step fails immediately if any overlay
-        # row (claude_candidates, rankings, red_letter_overlays) currently
-        # references a sentence — even though we re-INSERT the same
-        # sentence_ids in the same transaction. Deferring lets the txn
-        # reach a self-consistent state before SQLite checks; orphans (a
-        # referenced sentence that the new fixtures *don't* re-INSERT)
-        # surface at COMMIT, which is what the orphan pre-flight is for.
-        # Reset to default at end of txn.
-        conn.execute("PRAGMA defer_foreign_keys = ON")
+        if owns_connection:
+            conn.execute("BEGIN IMMEDIATE")
         try:
-            # Truncate fixture-derived tables in child-first order; overlay
-            # tables are NOT touched (Hard decision #7).
-            #
-            # ``style_prompts`` is the **only** source-derived table that
-            # uses UPSERT-on-PK rather than TRUNCATE+INSERT. The Data
-            # rationale for TRUNCATE+INSERT (re-segmentation can change
-            # which PKs exist; UPSERT-on-PK would leave stale rows) does
-            # not apply to prompts — the PK ``prompt_version`` is the
-            # contract, the body and SHA-256 evolve. A DELETE+INSERT path
-            # (or ``INSERT OR REPLACE``, which does DELETE+INSERT under the
-            # hood) fails with ``FOREIGN KEY constraint failed`` whenever
-            # any ``claude_candidates`` row references the prompt — that's
-            # the bug logged in TODO.md and reproduced by
-            # ``test_reimport_after_prompt_body_change_succeeds``. Pure
-            # UPSERT updates the row in place so the FK never dangles.
-            #
-            # Stale prompt rows whose version is missing from the new
-            # manifest AND not referenced by any candidate are deleted so
-            # an honest re-import doesn't accumulate dead metadata. Rows
-            # still referenced by a candidate are preserved untouched
-            # (they reflect the body the candidate was generated against).
+            conn.execute("PRAGMA defer_foreign_keys = ON")
             for table in (
                 "words",
                 "bib_interlinear_words",
@@ -490,10 +481,6 @@ def import_fixtures(
                 bib_rows,
             )
             _sync_red_letter_source_ranges(conn, red_letter_rows)
-            # Style prompts: pure UPSERT-on-PK. Updates the row in place
-            # so an FK from ``claude_candidates.style_prompt_version``
-            # never dangles — that's the load-bearing difference from
-            # ``INSERT OR REPLACE``, which DELETE+INSERTs and trips the FK.
             for prompt_row in prompt_rows:
                 conn.execute(
                     """
@@ -537,9 +524,11 @@ def import_fixtures(
                     len(red_letter_rows),
                 ),
             )
-            conn.execute("COMMIT")
+            if owns_connection:
+                conn.execute("COMMIT")
         except Exception as exc:
-            conn.execute("ROLLBACK")
+            if owns_connection:
+                conn.execute("ROLLBACK")
             error_code = (
                 exc.code if isinstance(exc, FixtureImportError) else "internal"
             )
@@ -553,7 +542,8 @@ def import_fixtures(
             )
             raise
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
     took_ms = int((time.monotonic() - started) * 1000)
     _logger.info(

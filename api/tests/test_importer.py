@@ -8,6 +8,7 @@ Reliability §test_coverage:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -371,11 +372,20 @@ def test_reimport_after_prompt_body_change_succeeds(
         encoding="utf-8",
     )
 
-    # 4. Re-import — this is the call that historically failed with
-    #    ``FOREIGN KEY constraint failed``. With the UPSERT fix, it
+    # 4. Re-import through the reimport service (raw import refuses a DB
+    #    with dependent work) — this is the call that historically failed
+    #    with ``FOREIGN KEY constraint failed``. With the UPSERT fix, it
     #    succeeds, the prompt's body_sha256 matches the new file hash,
     #    and the candidate row is untouched.
-    import_fixtures(project_root=project_root, db_path=migrated_db)
+    from api.admin.reimport import run_reimport
+
+    asyncio.run(
+        run_reimport(
+            project_root=project_root,
+            db_path=migrated_db,
+            force=False,
+        )
+    )
 
     conn = sqlite3.connect(migrated_db)
     conn.row_factory = sqlite3.Row

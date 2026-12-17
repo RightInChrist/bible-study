@@ -51,6 +51,29 @@ def acquire_import_lock(db_path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+@contextmanager
+def acquire_run_creation_lock(db_path: Path) -> Iterator[None]:
+    """Hold a shared, non-blocking flock around run creation.
+
+    Several run creations can hold LOCK_SH at once, but never together with
+    an import (which takes LOCK_EX). Raises ImportInProgressError if an
+    import holds the exclusive lock.
+    """
+    path = import_lock_path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ImportInProgressError() from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
 def import_lock_is_held(db_path: Path) -> bool:
     """Probe the import lock without leaving it held; creates no lock file."""
     path = import_lock_path(db_path)
@@ -71,6 +94,7 @@ def import_lock_is_held(db_path: Path) -> bool:
 __all__ = [
     "ImportInProgressError",
     "acquire_import_lock",
+    "acquire_run_creation_lock",
     "import_lock_is_held",
     "import_lock_path",
 ]

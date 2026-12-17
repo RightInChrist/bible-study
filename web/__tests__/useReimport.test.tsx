@@ -22,6 +22,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 const SAMPLE_RESPONSE: ReimportResponse = {
+  backup_path: null,
   fixture_version: "fakehashfortesting" + "0".repeat(40),
   files_imported: 7,
   sentences_built: 1682,
@@ -32,6 +33,14 @@ const SAMPLE_RESPONSE: ReimportResponse = {
   red_letter_source_ranges: 2,
   style_prompts: 4,
   elapsed_ms: 901,
+  cosmetic_changes: [],
+  remap_text_changes: [],
+  overlay_bounds_rewritten: [],
+  range_changes: [],
+  remapped: 0,
+  deleted: 0,
+  red_letter_effective_before: 0,
+  red_letter_effective_after: 0,
 };
 
 beforeEach(() => {
@@ -48,7 +57,7 @@ describe("useReimport", () => {
       expect(headers.get("X-Requested-By")).toBe("bible-study-ui");
       const body = JSON.parse(String(init?.body ?? "{}"));
       expect(body.force).toBe(false);
-      expect(body.dispositions).toBeUndefined();
+      expect(body.sentence_dispositions).toBeUndefined();
       return new Response(JSON.stringify(SAMPLE_RESPONSE), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -67,7 +76,10 @@ describe("useReimport", () => {
     const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       expect(body.force).toBe(true);
-      expect(body.dispositions).toEqual({ "candidate:42": "delete" });
+      expect(body.orphan_fingerprint).toBe("fp-1");
+      expect(body.sentence_dispositions).toEqual({
+        "mat-1-1": { action: "delete" },
+      });
       return new Response(JSON.stringify(SAMPLE_RESPONSE), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -78,7 +90,8 @@ describe("useReimport", () => {
     const { result } = renderHook(() => useReimport(), { wrapper });
     result.current.mutate({
       force: true,
-      dispositions: { "candidate:42": "delete" },
+      orphan_fingerprint: "fp-1",
+      sentence_dispositions: { "mat-1-1": { action: "delete" } },
     });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
   });

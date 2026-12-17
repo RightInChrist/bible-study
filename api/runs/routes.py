@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.admin.schemas import ErrorResponse
 from api.claude.worktree import ClaudeCodeWorktreeSpawner, WorktreeSpawner
-from api.db.import_lock import ImportInProgressError, import_lock_is_held
+from api.db.import_lock import acquire_run_creation_lock
 from api.deps import db_connection
 from api.runs.runner import (
     RunCreationError,
@@ -88,43 +88,42 @@ async def create_run_route(
     from api.db.connection import open_connection
 
     settings = get_settings()
-    if import_lock_is_held(settings.database_path_absolute):
-        raise ImportInProgressError()
-    conn = open_connection()
-    try:
+    with acquire_run_creation_lock(settings.database_path_absolute):
+        conn = open_connection()
         try:
-            result = create_run(
-                conn=conn,
-                scope=body.scope,
+            try:
+                result = create_run(
+                    conn=conn,
+                    scope=body.scope,
+                    style_prompt_version=body.style_prompt_version,
+                    source_set_id=body.source_set_id,
+                    model=body.model,
+                    effort=body.effort,
+                    spawner=spawner,
+                    project_root=settings.project_root,
+                )
+            except RunCreationError as exc:
+                raise _domain_error_to_http(exc)
+
+            schedule_run(
+                run_id=result.run_id,
+                sentence_ids=result.sentence_ids,
                 style_prompt_version=body.style_prompt_version,
                 source_set_id=body.source_set_id,
                 model=body.model,
                 effort=body.effort,
-                spawner=spawner,
                 project_root=settings.project_root,
+                db_path=settings.database_path_absolute,
+                spawner=spawner,
+                wants_context_window=result.wants_context_window,
+                context_window_before=result.context_window_before,
+                context_window_after=result.context_window_after,
+                chapter=result.chapter,
             )
-        except RunCreationError as exc:
-            raise _domain_error_to_http(exc)
 
-        schedule_run(
-            run_id=result.run_id,
-            sentence_ids=result.sentence_ids,
-            style_prompt_version=body.style_prompt_version,
-            source_set_id=body.source_set_id,
-            model=body.model,
-            effort=body.effort,
-            project_root=settings.project_root,
-            db_path=settings.database_path_absolute,
-            spawner=spawner,
-            wants_context_window=result.wants_context_window,
-            context_window_before=result.context_window_before,
-            context_window_after=result.context_window_after,
-            chapter=result.chapter,
-        )
-
-        return get_run(conn, result.run_id)
-    finally:
-        conn.close()
+            return get_run(conn, result.run_id)
+        finally:
+            conn.close()
 
 
 @router.get(

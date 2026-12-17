@@ -1,24 +1,16 @@
 /**
- * Orphan resolution page (Designer §Edge cases — Fixture version change
- * mid-work; SPEC.md §"Apply and re-import").
- *
- * Loads `details.orphan_summary` from router state (passed by the status
- * pill on a 409 `orphans_detected`) and lets the user pick a per-orphan
- * disposition. v1 ships **delete** and **keep** only — full **remap**
- * UX is a follow-up. On Apply, POSTs `/admin/reimport` with `force=true`
- * and the disposition map.
- *
- * Wrapped in `<AuthOnly>` so it's stripped from the static build.
+ * Orphan resolution page. Minimal part-2 surface for the new reimport
+ * contract; part 3 rewrites this page for the full orphan UI.
  */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import type {
-  OrphanCandidate,
-  OrphanDisposition,
-  OrphanOverlay,
-  OrphanRanking,
+  OrphanRange,
+  OrphanSentence,
   OrphanSummary,
+  RangeDisposition,
+  SentenceDisposition,
 } from "../api/types";
 import { ApiError } from "../api/client";
 import { useReimport } from "../api/hooks";
@@ -28,19 +20,8 @@ interface OrphanResolutionLocationState {
   orphanSummary?: OrphanSummary;
 }
 
-type OrphanKey = string;
-
-function candidateKey(c: OrphanCandidate): OrphanKey {
-  return `candidate:${c.candidate_id}`;
-}
-
-function rankingKey(r: OrphanRanking): OrphanKey {
-  return `ranking:${r.sentence_id_old}`;
-}
-
-function overlayKey(o: OrphanOverlay): OrphanKey {
-  return `overlay:${o.overlay_id}`;
-}
+type SentenceChoice = "delete" | "remap";
+type RangeChoice = "reject" | "follow_source" | "keep_overlay";
 
 function OrphanResolutionInner() {
   const location = useLocation();
@@ -49,17 +30,12 @@ function OrphanResolutionInner() {
   const state = (location.state ?? {}) as OrphanResolutionLocationState;
   const summary = state.orphanSummary ?? null;
 
-  const initialDispositions = useMemo<Record<OrphanKey, OrphanDisposition>>(() => {
-    const out: Record<OrphanKey, OrphanDisposition> = {};
-    if (!summary) return out;
-    for (const c of summary.affected_candidates) out[candidateKey(c)] = "keep";
-    for (const r of summary.affected_rankings) out[rankingKey(r)] = "keep";
-    for (const o of summary.affected_overlays) out[overlayKey(o)] = "keep";
-    return out;
-  }, [summary]);
-
-  const [dispositions, setDispositions] =
-    useState<Record<OrphanKey, OrphanDisposition>>(initialDispositions);
+  const [sentenceChoices, setSentenceChoices] = useState<
+    Record<string, SentenceChoice>
+  >({});
+  const [rangeChoices, setRangeChoices] = useState<Record<string, RangeChoice>>(
+    {},
+  );
   const [errorBlock, setErrorBlock] = useState<string | null>(null);
 
   if (summary === null) {
@@ -73,14 +49,34 @@ function OrphanResolutionInner() {
     );
   }
 
-  const setDisposition = (key: OrphanKey, value: OrphanDisposition): void => {
-    setDispositions((prev) => ({ ...prev, [key]: value }));
-  };
-
   const onApply = (): void => {
     setErrorBlock(null);
+    const sentence_dispositions: Record<string, SentenceDisposition> = {};
+    for (const orphan of summary.orphan_sentences) {
+      const choice = sentenceChoices[orphan.sentence_id_old];
+      if (choice === "delete") {
+        sentence_dispositions[orphan.sentence_id_old] = { action: "delete" };
+      } else if (choice === "remap" && orphan.suggested_target) {
+        sentence_dispositions[orphan.sentence_id_old] = {
+          action: "remap",
+          to: orphan.suggested_target,
+        };
+      }
+    }
+    const range_dispositions: Record<string, RangeDisposition> = {};
+    for (const orphan of summary.orphan_ranges) {
+      const choice = rangeChoices[orphan.range_key];
+      if (choice) {
+        range_dispositions[orphan.range_key] = { action: choice };
+      }
+    }
     reimport.mutate(
-      { force: true, dispositions },
+      {
+        force: true,
+        orphan_fingerprint: summary.fingerprint,
+        sentence_dispositions,
+        range_dispositions,
+      },
       {
         onSuccess: () => {
           navigate("/chapter/1");
@@ -96,87 +92,75 @@ function OrphanResolutionInner() {
     );
   };
 
+  const allChosen =
+    summary.orphan_sentences.every(
+      (orphan) => sentenceChoices[orphan.sentence_id_old] !== undefined,
+    ) &&
+    summary.orphan_ranges.every(
+      (orphan) => rangeChoices[orphan.range_key] !== undefined,
+    );
+
   return (
     <div className="orphan-page" data-testid="orphan-page">
       <h1>Orphan resolution</h1>
       <p>
-        {summary.total} orphan(s) reference sentences that the new fixture
-        set would remove or change. Pick a disposition for each, then click
+        {summary.total} orphan(s) reference sentences that the new fixture set
+        would remove or change. Pick a disposition for each, then click
         <strong> Apply</strong>.
       </p>
 
-      {summary.affected_candidates.length > 0 ? (
-        <section data-testid="orphan-candidates">
-          <h2>Candidates ({summary.affected_candidates.length})</h2>
+      {summary.orphan_sentences.length > 0 ? (
+        <section data-testid="orphan-sentences">
+          <h2>Sentences ({summary.orphan_sentences.length})</h2>
           <ul className="orphan-list">
-            {summary.affected_candidates.map((c) => {
-              const key = candidateKey(c);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    <code>{c.sentence_id_old}</code> · {c.reason} · candidate
-                    #{c.candidate_id}
-                  </div>
-                  <div className="orphan-row__excerpt">
-                    {c.candidate_text_excerpt}
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
+            {summary.orphan_sentences.map((orphan) => (
+              <SentenceRow
+                key={orphan.sentence_id_old}
+                orphan={orphan}
+                choice={sentenceChoices[orphan.sentence_id_old]}
+                onChange={(choice) =>
+                  setSentenceChoices((prev) => ({
+                    ...prev,
+                    [orphan.sentence_id_old]: choice,
+                  }))
+                }
+              />
+            ))}
           </ul>
         </section>
       ) : null}
 
-      {summary.affected_rankings.length > 0 ? (
-        <section data-testid="orphan-rankings">
-          <h2>Rankings ({summary.affected_rankings.length})</h2>
+      {summary.orphan_ranges.length > 0 ? (
+        <section data-testid="orphan-ranges">
+          <h2>Ranges ({summary.orphan_ranges.length})</h2>
           <ul className="orphan-list">
-            {summary.affected_rankings.map((r) => {
-              const key = rankingKey(r);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    <code>{r.sentence_id_old}</code> · {r.reason} ·
-                    {r.ranked_candidate_count} ranked
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
+            {summary.orphan_ranges.map((orphan) => (
+              <RangeRow
+                key={orphan.range_key}
+                orphan={orphan}
+                choice={rangeChoices[orphan.range_key]}
+                onChange={(choice) =>
+                  setRangeChoices((prev) => ({
+                    ...prev,
+                    [orphan.range_key]: choice,
+                  }))
+                }
+              />
+            ))}
           </ul>
         </section>
       ) : null}
 
-      {summary.affected_overlays.length > 0 ? (
-        <section data-testid="orphan-overlays">
-          <h2>Overlays ({summary.affected_overlays.length})</h2>
+      {summary.cosmetic_changes.length > 0 ? (
+        <section data-testid="orphan-cosmetic">
+          <h2>Cosmetic changes ({summary.cosmetic_changes.length})</h2>
           <ul className="orphan-list">
-            {summary.affected_overlays.map((o) => {
-              const key = overlayKey(o);
-              return (
-                <li key={key} className="orphan-row">
-                  <div className="orphan-row__meta">
-                    overlay #{o.overlay_id} ·{" "}
-                    <code>{o.range_start_sentence_id_old}</code>–
-                    <code>{o.range_end_sentence_id_old}</code> · {o.reason}
-                  </div>
-                  <DispositionSelect
-                    value={dispositions[key] ?? "keep"}
-                    onChange={(v) => setDisposition(key, v)}
-                    testId={`disposition-${key}`}
-                  />
-                </li>
-              );
-            })}
+            {summary.cosmetic_changes.map((change) => (
+              <li key={`${change.sentence_id_old}-${change.sentence_id}`}>
+                <code>{change.sentence_id}</code>: {change.old_text} →{" "}
+                {change.new_text}
+              </li>
+            ))}
           </ul>
         </section>
       ) : null}
@@ -185,7 +169,7 @@ function OrphanResolutionInner() {
         <button
           type="button"
           onClick={onApply}
-          disabled={reimport.isPending}
+          disabled={reimport.isPending || !allChosen}
           data-testid="orphan-apply"
         >
           {reimport.isPending ? "Applying…" : "Apply and re-import"}
@@ -201,22 +185,66 @@ function OrphanResolutionInner() {
   );
 }
 
-interface DispositionSelectProps {
-  value: OrphanDisposition;
-  onChange: (next: OrphanDisposition) => void;
-  testId: string;
+interface SentenceRowProps {
+  orphan: OrphanSentence;
+  choice: SentenceChoice | undefined;
+  onChange: (choice: SentenceChoice) => void;
 }
 
-function DispositionSelect({ value, onChange, testId }: DispositionSelectProps) {
+function SentenceRow({ orphan, choice, onChange }: SentenceRowProps) {
   return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value as OrphanDisposition)}
-      data-testid={testId}
-    >
-      <option value="keep">keep</option>
-      <option value="delete">delete</option>
-    </select>
+    <li className="orphan-row">
+      <div className="orphan-row__meta">
+        <code>{orphan.sentence_id_old}</code> · {orphan.reason}
+      </div>
+      <div className="orphan-row__excerpt">{orphan.old_text}</div>
+      <select
+        value={choice ?? ""}
+        onChange={(e) => onChange(e.target.value as SentenceChoice)}
+        data-testid={`disposition-${orphan.sentence_id_old}`}
+      >
+        <option value="" disabled>
+          choose…
+        </option>
+        <option value="delete">delete</option>
+        {orphan.suggested_target ? (
+          <option value="remap">remap → {orphan.suggested_target}</option>
+        ) : null}
+      </select>
+    </li>
+  );
+}
+
+interface RangeRowProps {
+  orphan: OrphanRange;
+  choice: RangeChoice | undefined;
+  onChange: (choice: RangeChoice) => void;
+}
+
+function RangeRow({ orphan, choice, onChange }: RangeRowProps) {
+  return (
+    <li className="orphan-row">
+      <div className="orphan-row__meta">
+        <code>{orphan.range_key}</code> · {orphan.reason}
+      </div>
+      <select
+        value={choice ?? ""}
+        onChange={(e) => onChange(e.target.value as RangeChoice)}
+        data-testid={`disposition-${orphan.range_key}`}
+      >
+        <option value="" disabled>
+          choose…
+        </option>
+        {orphan.reason === "source_range_removed" ? (
+          <option value="reject">reject</option>
+        ) : (
+          <>
+            <option value="follow_source">follow_source</option>
+            <option value="keep_overlay">keep_overlay</option>
+          </>
+        )}
+      </select>
+    </li>
   );
 }
 
