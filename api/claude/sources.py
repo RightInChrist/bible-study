@@ -828,7 +828,7 @@ def build_chapter_bundle(
     chosen: list[list[ChapterRedLetterCandidate]] = [
         [slot.baseline] for slot in slots
     ]
-    current_bundle = _assemble_chapter_bundle(
+    baseline_bundle = _assemble_chapter_bundle(
         chapter=chapter,
         fixture_version=fixture_version,
         prompt_version=prompt_version,
@@ -836,7 +836,7 @@ def build_chapter_bundle(
         slots=slots,
         chosen=chosen,
     )
-    baseline_bytes = len(canonicalize_chapter_bundle(current_bundle))
+    baseline_bytes = len(canonicalize_chapter_bundle(baseline_bundle))
     if baseline_bytes > cap:
         raise ChapterBundleTooLargeError(
             size_bytes=baseline_bytes, cap=cap, chapter=chapter
@@ -845,31 +845,62 @@ def build_chapter_bundle(
     remaining: list[list[ChapterRedLetterCandidate]] = [
         list(slot.remaining) for slot in slots
     ]
+    running_bytes = baseline_bytes
     while slots:
         accepted_any = False
         for index, _slot in enumerate(slots):
             if not remaining[index]:
                 continue
             candidate = remaining[index][0]
-            chosen[index].append(candidate)
-            trial_bundle = _assemble_chapter_bundle(
-                chapter=chapter,
-                fixture_version=fixture_version,
-                prompt_version=prompt_version,
-                narrative_text=narrative,
-                slots=slots,
-                chosen=chosen,
+            added_bytes = 1 + len(
+                _canonical_json_bytes(candidate.model_dump(exclude_none=True))
             )
-            if len(canonicalize_chapter_bundle(trial_bundle)) > cap:
-                chosen[index].pop()
-                return current_bundle
+            if running_bytes + added_bytes > cap:
+                final_bundle = _assemble_chapter_bundle(
+                    chapter=chapter,
+                    fixture_version=fixture_version,
+                    prompt_version=prompt_version,
+                    narrative_text=narrative,
+                    slots=slots,
+                    chosen=chosen,
+                )
+                final_bytes = len(canonicalize_chapter_bundle(final_bundle))
+                if final_bytes > cap:
+                    raise ChapterBundleTooLargeError(
+                        size_bytes=final_bytes, cap=cap, chapter=chapter
+                    )
+                return final_bundle
+            chosen[index].append(candidate)
             remaining[index].pop(0)
-            current_bundle = trial_bundle
+            running_bytes += added_bytes
             accepted_any = True
         if not accepted_any:
             break
 
-    return current_bundle
+    final_bundle = _assemble_chapter_bundle(
+        chapter=chapter,
+        fixture_version=fixture_version,
+        prompt_version=prompt_version,
+        narrative_text=narrative,
+        slots=slots,
+        chosen=chosen,
+    )
+    final_bytes = len(canonicalize_chapter_bundle(final_bundle))
+    if final_bytes > cap:
+        raise ChapterBundleTooLargeError(
+            size_bytes=final_bytes, cap=cap, chapter=chapter
+        )
+    return final_bundle
+
+
+def _canonical_json_bytes(payload: dict[str, object]) -> bytes:
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def canonicalize_chapter_bundle(bundle: ChapterBundle) -> bytes:
@@ -879,14 +910,7 @@ def canonicalize_chapter_bundle(bundle: ChapterBundle) -> bytes:
     strings (resolver normalised), sorted keys, no whitespace, no nan/inf.
     Top-level None fields are dropped via ``exclude_none=True``.
     """
-    payload = bundle.model_dump(exclude_none=True)
-    return json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    return _canonical_json_bytes(bundle.model_dump(exclude_none=True))
 
 
 def hash_chapter_bundle(bundle: ChapterBundle) -> tuple[str, bytes]:

@@ -31,7 +31,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from api.red_letter.effective import (
-    _EFFECTIVE_SET_SQL,
+    EFFECTIVE_SET_SQL,
     effective_red_letter_set,
     sentence_ids_between,
 )
@@ -71,7 +71,7 @@ def effective_red_letter_provenance(
     range's row; chain-edited source ranges report ``head_overlay_id``
     so the UI can surface the chain history.
     """
-    rows = conn.execute(_EFFECTIVE_SET_SQL).fetchall()
+    rows = conn.execute(EFFECTIVE_SET_SQL).fetchall()
     out: dict[str, RedLetterProvenance] = {}
     # Iterate manual chains last so they win on overlap.
     ordered = sorted(rows, key=lambda r: 1 if r["source_range_id"] is None else 0)

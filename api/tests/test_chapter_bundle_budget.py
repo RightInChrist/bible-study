@@ -201,6 +201,10 @@ def test_small_cap_stops_fill_and_consulted_equals_included_set(
     assert len(included) == 4
     assert set(included) < set(seeded)
     assert summary["candidate_ids_consulted"] == included
+    # The raw model output keeps the model's self-reported list unchanged.
+    assert summary["summary"]["candidate_ids_consulted"] == (
+        included[:-1] + [max(included) + 1000]
+    )
     # Every excluded candidate is >20,000 bytes; headroom is under that, so
     # the fill stopped at the first candidate that would cross the cap.
     assert cap - made_bytes < 20_000
@@ -352,3 +356,14 @@ def test_baseline_picks_top_ranked_then_most_recent_non_hidden(
     unranked_ids_in_bundle = [c.candidate_id for c in unranked_slot.candidates]
     assert unranked_slot.candidates[0].candidate_id == unranked_ids[1]
     assert unranked_ids[2] not in unranked_ids_in_bundle
+
+
+def test_chapter_bundle_max_bytes_rejects_non_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("CHAPTER_BUNDLE_MAX_BYTES", "0")
+    reset_settings_cache()
+    with pytest.raises(ValidationError):
+        get_settings()

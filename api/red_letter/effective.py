@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 
 
-_EFFECTIVE_SET_SQL = """
+EFFECTIVE_SET_SQL = """
 WITH overlay_heads AS (
   SELECT o.* FROM red_letter_overlays o
   WHERE NOT EXISTS (
@@ -55,7 +55,7 @@ def effective_red_letter_set(conn: sqlite3.Connection) -> set[str]:
     Consumes both Berean source ranges (gated on the overlay head's
     ``rejected`` column) and manual-origin overlay heads.
     """
-    rows = conn.execute(_EFFECTIVE_SET_SQL).fetchall()
+    rows = conn.execute(EFFECTIVE_SET_SQL).fetchall()
     if not rows:
         return set()
     sentence_ids: set[str] = set()

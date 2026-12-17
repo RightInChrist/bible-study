@@ -944,7 +944,6 @@ async def _run_one_chapter_item(
             summary_text = json.dumps(
                 result.parsed_candidate, ensure_ascii=False, sort_keys=True
             )
-            consulted_raw = result.parsed_candidate.get("candidate_ids_consulted", [])
         else:
             english = result.parsed_candidate.get("english", "")
             summary_text = json.dumps(
@@ -952,15 +951,12 @@ async def _run_one_chapter_item(
                 ensure_ascii=False,
                 sort_keys=True,
             )
-            consulted_raw = []
 
-        consulted_ids: list[int] = []
-        if isinstance(consulted_raw, list):
-            for item in consulted_raw:
-                if isinstance(item, int):
-                    consulted_ids.append(item)
-                elif isinstance(item, str) and item.isdigit():
-                    consulted_ids.append(int(item))
+        consulted_ids: list[int] = [
+            c.candidate_id
+            for sentence in bundle.red_letter_candidates
+            for c in sentence.candidates
+        ]
 
         try:
             summary_id = _commit_chapter_item_success(

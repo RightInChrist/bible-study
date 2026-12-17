@@ -209,7 +209,12 @@ class FakeWorktreeSpawner:
         determinism_seed = hashlib.sha256(
             f"chapter:{bundle.chapter}|{prompt.version}".encode("utf-8")
         ).hexdigest()[:8]
-        consulted = [c.candidate_id for s in bundle.red_letter_candidates for c in s.candidates]
+        included = [c.candidate_id for s in bundle.red_letter_candidates for c in s.candidates]
+        # Deliberately report a strict subset of the bundle plus one id that
+        # is outside it, so a test catches code that trusts the model's
+        # self-reported list instead of recording what was actually sent.
+        outside_id = max(included) + 1000 if included else 999999
+        consulted = included[:-1] + [outside_id]
         candidate = {
             "summary": (
                 f"[fake] Chapter {bundle.chapter} — synthesised summary "
@@ -223,8 +228,8 @@ class FakeWorktreeSpawner:
             "pragmatic_arc": "[fake] pragmatic arc placeholder",
             "key_sentences": [],
             "open_questions": (
-                f"[fake] thin substrate ({len(consulted)} candidates consulted)"
-                if not consulted
+                f"[fake] thin substrate ({len(included)} candidates consulted)"
+                if not included
                 else "[fake] open questions placeholder"
             ),
             "candidate_ids_consulted": consulted,
