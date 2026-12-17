@@ -39,6 +39,8 @@ The primary user is Gavin (one user, one device for now — no multi-tenancy).
 
    Output is structured (a similar JSON shape to the per-sentence output): *narrative arc*, *audience dynamics*, *cultural throughline*, *rhetorical strategy*, *key intertexts*, a plain-English chapter summary, and named uncertainty. Stored with full provenance (chapter, model + effort, prompt version, timestamp, list of candidate IDs the summary drew on) and reproducible. The summary is a candidate kind in its own right — the same lens that produced the sentence-level candidates, applied at the chapter level, and rankable / replaceable / regeneratable when Gavin's understanding of the per-sentence material shifts.
 
+7. **Explore many readings of the same saying**, across harnesses, models, efforts, prompts and listeners, and compare them.
+
 ## Alignment
 
 The atomic unit is the **sentence** (as defined by the Greek). Every sentence has:
@@ -67,6 +69,8 @@ Implications:
 - **Model provenance** is the Claude Code agent identity at generation time, captured per candidate as the composite `"{model}+{effort}"` string (e.g., `claude-opus-4-7+xhigh`). The runner pins `--model` and `--effort` on every spawn so the provenance is deterministic per generation rather than inheriting whatever the user's interactive session selected. The CLI's own version (e.g. `claude-code-2.1.126`) is captured separately on the worktree-result diagnostic field but is not the canonical identity.
 - **Concurrency** is bounded by what Claude Code can run safely in parallel on this machine (worktrees + processes), not API connection-pool size.
 - **Worktree hygiene**: each generation runs in an isolated branch or worktree so concurrent runs don't trample each other; the runner cleans up worktrees after capturing output.
+
+The app's own Generate button still runs Claude Code only, and the readings runner (`python -m bible_readings.run`, plan §6) is a separate route that may run other harnesses and models in a bare sandbox, with its provider key held by the sandbox and never by the app.
 
 ## Tech stack
 
