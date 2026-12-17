@@ -171,9 +171,11 @@ class AdjacentSentence(BaseModel):
     rather than in isolation.
 
     Deliberately smaller than the focal sentence:
-      - SBLGNT Greek text plus a readable English (BSB) line for
-        pericope orientation. No Byzantine, no BIB — the agent has no
-        ambiguity about which sentence is the translation target.
+      - SBLGNT Greek text, plus a readable English line only when the
+        run's source set includes that translation (``english_text``
+        with its translation in ``english_source``). No Byzantine, no
+        BIB — the agent has no ambiguity about which sentence is the
+        translation target.
       - ``is_red_letter`` lets the agent see whether the surrounding
         material is also Jesus speaking, or is narrator framing.
       - ``chapter`` is included alongside ``ordinal_in_chapter`` because
@@ -191,13 +193,21 @@ class AdjacentSentence(BaseModel):
     start_verse: int
     end_verse: int
     text_sblgnt: str
-    bsb_text: str | None = Field(
+    english_text: str | None = Field(
         default=None,
         description=(
-            "Concatenated BSB English for the verse range this adjacent "
-            "sentence covers. ``None`` when no BSB rows match (e.g. a "
-            "future-translation gap); included to give the agent "
-            "pericope orientation without retranslating."
+            "Readable English for the verse range this adjacent sentence "
+            "covers, present only when the run's source set includes that "
+            "translation. ``None`` means the agent works from the "
+            "neighbours' Greek."
+        ),
+    )
+    english_source: str | None = Field(
+        default=None,
+        description=(
+            "Translation name for ``english_text`` (for example 'BSB' or "
+            "'BLB'). ``None`` when the source set carries no English "
+            "context."
         ),
     )
     is_red_letter: bool

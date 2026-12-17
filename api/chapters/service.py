@@ -23,6 +23,29 @@ class ChapterSummaryNotFoundError(DomainError):
     code = "chapter_summary_not_found"
 
 
+def _count_snapshot_candidates(payload_json: str | None) -> int:
+    """Count candidate objects in a chapter-bundle snapshot payload."""
+    if not payload_json:
+        return 0
+    try:
+        parsed: object = json.loads(payload_json)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return 0
+    if not isinstance(parsed, dict):
+        return 0
+    slots = parsed.get("red_letter_candidates")
+    if not isinstance(slots, list):
+        return 0
+    total = 0
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        candidates = slot.get("candidates")
+        if isinstance(candidates, list):
+            total += len(candidates)
+    return total
+
+
 def _parse_consulted(blob: str | None) -> list[int]:
     if blob is None:
         return []
@@ -54,6 +77,9 @@ def _row_to_response(row: sqlite3.Row) -> ChapterSummaryResponse:
         generated_at=str(row["generated_at"]),
         run_id=row["run_id"],
         candidate_ids_consulted=_parse_consulted(row["candidate_ids_consulted"]),
+        candidates_drawn_on=_count_snapshot_candidates(
+            row["snapshot_payload_json"]
+        ),
         hidden_bool=bool(row["hidden_bool"]),
     )
 
@@ -74,21 +100,29 @@ def list_summaries_for_chapter(
         )
     if include_hidden:
         sql = """
-            SELECT summary_id, chapter, prompt_version, source_set_id, model,
-                   source_snapshot_hash, summary_text, generated_at, run_id,
-                   candidate_ids_consulted, hidden_bool
-            FROM chapter_summaries
-            WHERE chapter = ?
-            ORDER BY generated_at DESC, summary_id DESC
+            SELECT cs.summary_id, cs.chapter, cs.prompt_version,
+                   cs.source_set_id, cs.model, cs.source_snapshot_hash,
+                   cs.summary_text, cs.generated_at, cs.run_id,
+                   cs.candidate_ids_consulted, cs.hidden_bool,
+                   ss.payload_json AS snapshot_payload_json
+            FROM chapter_summaries cs
+            LEFT JOIN source_snapshots ss
+              ON ss.snapshot_hash = cs.source_snapshot_hash
+            WHERE cs.chapter = ?
+            ORDER BY cs.generated_at DESC, cs.summary_id DESC
         """
     else:
         sql = """
-            SELECT summary_id, chapter, prompt_version, source_set_id, model,
-                   source_snapshot_hash, summary_text, generated_at, run_id,
-                   candidate_ids_consulted, hidden_bool
-            FROM chapter_summaries
-            WHERE chapter = ? AND hidden_bool = 0
-            ORDER BY generated_at DESC, summary_id DESC
+            SELECT cs.summary_id, cs.chapter, cs.prompt_version,
+                   cs.source_set_id, cs.model, cs.source_snapshot_hash,
+                   cs.summary_text, cs.generated_at, cs.run_id,
+                   cs.candidate_ids_consulted, cs.hidden_bool,
+                   ss.payload_json AS snapshot_payload_json
+            FROM chapter_summaries cs
+            LEFT JOIN source_snapshots ss
+              ON ss.snapshot_hash = cs.source_snapshot_hash
+            WHERE cs.chapter = ? AND cs.hidden_bool = 0
+            ORDER BY cs.generated_at DESC, cs.summary_id DESC
         """
     rows = conn.execute(sql, (chapter,)).fetchall()
     return ChapterSummaryListResponse(
@@ -100,11 +134,15 @@ def list_summaries_for_chapter(
 def get_summary(conn: sqlite3.Connection, summary_id: int) -> ChapterSummaryResponse:
     row = conn.execute(
         """
-        SELECT summary_id, chapter, prompt_version, source_set_id, model,
-               source_snapshot_hash, summary_text, generated_at, run_id,
-               candidate_ids_consulted, hidden_bool
-        FROM chapter_summaries
-        WHERE summary_id = ?
+        SELECT cs.summary_id, cs.chapter, cs.prompt_version,
+               cs.source_set_id, cs.model, cs.source_snapshot_hash,
+               cs.summary_text, cs.generated_at, cs.run_id,
+               cs.candidate_ids_consulted, cs.hidden_bool,
+               ss.payload_json AS snapshot_payload_json
+        FROM chapter_summaries cs
+        LEFT JOIN source_snapshots ss
+          ON ss.snapshot_hash = cs.source_snapshot_hash
+        WHERE cs.summary_id = ?
         """,
         (summary_id,),
     ).fetchone()

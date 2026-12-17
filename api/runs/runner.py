@@ -47,6 +47,7 @@ from api.claude.schemas import (
     StylePrompt,
 )
 from api.claude.sources import (
+    SNAPSHOT_CANON_VERSION,
     IncompatibleSourceSetError,
     build_chapter_bundle,
     resolve_source_bundle,
@@ -1129,7 +1130,7 @@ def _commit_item_success(
     latency_ms: int,
 ) -> int:
     """Atomic per-sentence transaction (PLAN §Generation runner durability)."""
-    canon_version = "v1"
+    canon_version = SNAPSHOT_CANON_VERSION
     with _connect(ctx.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1189,7 +1190,7 @@ def _commit_chapter_item_success(
     ``chapter`` set instead — the chapter_summaries.summary_id is the
     completion artefact, not a claude_candidates row.
     """
-    canon_version = "v1"
+    canon_version = SNAPSHOT_CANON_VERSION
     with _connect(ctx.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:

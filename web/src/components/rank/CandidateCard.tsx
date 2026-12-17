@@ -17,6 +17,7 @@ import type {
   CandidateResponse,
   RankingEntry,
 } from "../../api/types";
+import { SourcesSeen } from "../SourcesSeen";
 
 interface Props {
   entry: RankingEntry;
@@ -42,7 +43,16 @@ function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }) {
   const provenance = `claude · ${candidate.style_prompt_version} · ${candidate.source_set_id} · ${candidate.model} · ${candidate.generated_at}`;
   return (
     <div className="rank-card__provenance" title={provenance}>
-      {provenance}
+      <span>
+        claude · {candidate.style_prompt_version} · {candidate.source_set_id}
+      </span>{" "}
+      <SourcesSeen
+        sources={candidate.sources_seen}
+        testId="rank-card-sources-seen"
+      />
+      <span>
+        {" "}· {candidate.model} · {candidate.generated_at}
+      </span>
     </div>
   );
 }

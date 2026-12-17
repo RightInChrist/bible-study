@@ -41,6 +41,21 @@ from api.red_letter.effective import effective_red_letter_set
 from api.settings import get_settings
 
 
+# The canonicalisation / bundle shape version recorded on every new
+# ``source_snapshots`` row. This is the authority for the column; the
+# manifest's ``source_snapshot_canon_version`` is not bumped so its hash
+# (and the status pill) stay stable.
+SNAPSHOT_CANON_VERSION = "v2"
+
+# Which adjacent-context English translation each source set carries, if
+# any (D1): English appears only when the source set already includes it.
+_CONTEXT_ENGLISH_SOURCE: dict[str, str] = {
+    "GREEK_PLUS_BSB": "BSB",
+    "ENGLISH_ONLY_BSB": "BSB",
+    "GREEK_PLUS_BLB": "BLB",
+}
+
+
 class IncompatibleSourceSetError(DomainError):
     """Raised when ``style_prompt.compatible_source_sets`` excludes the
     requested ``source_set_id``. Surfaces at run-creation time so the
@@ -79,6 +94,20 @@ def validate_compatibility(prompt: StylePrompt, source_set_id: str) -> None:
                 },
             )
         return
+    if prompt.wants_context_window and source_set_id in {"BYZ_ONLY", "ENGLISH_ONLY_BSB"}:
+        raise IncompatibleSourceSetError(
+            message=(
+                f"prompt {prompt.version!r} wants a context window, but "
+                f"source set {source_set_id!r} excludes SBLGNT — context "
+                "sentences are SBLGNT, so no English/Greek-only bundle can "
+                "carry them"
+            ),
+            details={
+                "prompt_version": prompt.version,
+                "source_set_id": source_set_id,
+                "wants_context_window": prompt.wants_context_window,
+            },
+        )
     if source_set_id not in prompt.compatible_source_sets:
         raise IncompatibleSourceSetError(
             message=(
@@ -116,30 +145,32 @@ def _fetch_sentence(conn: sqlite3.Connection, sentence_id: str) -> sqlite3.Row:
     return row
 
 
-def _bsb_text_for_sentence(
+def _english_text_for_sentence(
     conn: sqlite3.Connection,
     *,
+    translation: str,
     start_chapter: int,
     start_verse: int,
     end_chapter: int,
     end_verse: int,
 ) -> str | None:
-    """Return concatenated BSB English for a sentence's verse span.
+    """Return concatenated English for a sentence's verse span.
 
-    BSB is verse-keyed; a sentence's English approximation is the join
-    of its covered verses. Returns ``None`` when no rows match (we
-    don't ship empty strings — the agent should see the field absent
+    Translations are verse-keyed; a sentence's English approximation is
+    the join of its covered verses. Returns ``None`` when no rows match
+    (we don't ship empty strings — the agent should see the field absent
     rather than a misleading empty string).
     """
     rows = conn.execute(
         """
         SELECT text FROM english_verses
-        WHERE translation = 'BSB'
+        WHERE translation = ?
           AND (chapter > ? OR (chapter = ? AND verse >= ?))
           AND (chapter < ? OR (chapter = ? AND verse <= ?))
         ORDER BY chapter, verse
         """,
         (
+            translation,
             start_chapter,
             start_chapter,
             start_verse,
@@ -161,6 +192,7 @@ def _fetch_adjacent_sentences(
     direction: str,
     limit: int,
     red_letter_ids: set[str],
+    source_set_id: SourceSetId,
 ) -> list[AdjacentSentence]:
     """Return up to ``limit`` adjacent sentences spanning chapters.
 
@@ -204,13 +236,19 @@ def _fetch_adjacent_sentences(
     else:  # pragma: no cover — defensive
         raise ValueError(f"unknown direction: {direction!r}")
     out: list[AdjacentSentence] = []
+    translation = _CONTEXT_ENGLISH_SOURCE.get(source_set_id)
     for row in rows:
-        bsb_text = _bsb_text_for_sentence(
-            conn,
-            start_chapter=int(row["start_chapter"]),
-            start_verse=int(row["start_verse"]),
-            end_chapter=int(row["end_chapter"]),
-            end_verse=int(row["end_verse"]),
+        english_text = (
+            _english_text_for_sentence(
+                conn,
+                translation=translation,
+                start_chapter=int(row["start_chapter"]),
+                start_verse=int(row["start_verse"]),
+                end_chapter=int(row["end_chapter"]),
+                end_verse=int(row["end_verse"]),
+            )
+            if translation is not None
+            else None
         )
         out.append(
             AdjacentSentence(
@@ -220,7 +258,8 @@ def _fetch_adjacent_sentences(
                 start_verse=int(row["start_verse"]),
                 end_verse=int(row["end_verse"]),
                 text_sblgnt=unicodedata.normalize("NFC", row["text_sblgnt"]),
-                bsb_text=bsb_text,
+                english_text=english_text,
+                english_source=translation if english_text is not None else None,
                 is_red_letter=row["sentence_id"] in red_letter_ids,
             )
         )
@@ -415,6 +454,7 @@ def resolve_source_bundle(
             direction="before",
             limit=context_window_before,
             red_letter_ids=red_letter_ids,
+            source_set_id=source_set_id,
         )
         after = _fetch_adjacent_sentences(
             conn,
@@ -423,6 +463,7 @@ def resolve_source_bundle(
             direction="after",
             limit=context_window_after,
             red_letter_ids=red_letter_ids,
+            source_set_id=source_set_id,
         )
         bundle_kwargs["adjacent_context"] = ContextWindow(before=before, after=after)
 

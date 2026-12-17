@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.tests.fakes import FakeWorktreeSpawner
@@ -227,11 +228,16 @@ def test_style_prompt_compatible_source_sets_validated_at_run_creation(
     assert fake.calls == []
 
 
+@pytest.mark.parametrize(
+    "style_prompt_version",
+    ["first-century-jewish-v1", "first-century-jewish-v2"],
+)
 def test_runs_with_first_century_jewish_v1_parses_structured_json(
     runs_client: tuple[TestClient, FakeWorktreeSpawner],
     writable_headers: dict[str, str],
+    style_prompt_version: str,
 ) -> None:
-    """``first-century-jewish-v1`` is ``output_format=json``.
+    """Both first-century-jewish versions are ``output_format=json``.
 
     The fake spawner returns a structured-fields stub; the runner must
     serialise it as JSON into ``candidate_text`` so the read API can
@@ -244,7 +250,7 @@ def test_runs_with_first_century_jewish_v1_parses_structured_json(
         "/api/v1/runs",
         json={
             "scope": {"kind": "one_sentence", "sentence_id": sentence_id},
-            "style_prompt_version": "first-century-jewish-v1",
+            "style_prompt_version": style_prompt_version,
             "source_set_id": "BOTH_GREEK",
             "model": "claude-opus-4-7",
         },
@@ -259,7 +265,7 @@ def test_runs_with_first_century_jewish_v1_parses_structured_json(
     candidates = cand_response.json()["candidates"]
     assert candidates, "expected at least one candidate"
     cand = candidates[0]
-    assert cand["style_prompt_version"] == "first-century-jewish-v1"
+    assert cand["style_prompt_version"] == style_prompt_version
 
     parsed = json.loads(cand["candidate_text"])
     expected_keys = {

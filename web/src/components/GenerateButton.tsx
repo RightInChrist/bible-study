@@ -4,7 +4,7 @@
  * The full Generate page (batch form, recent-runs list, SSE-driven progress)
  * lands in slice 3b. This slice ships the smallest path: a button on the
  * sentence detail surface that POSTs `{scope: one_sentence, ...}` with the
- * primary lens default (`first-century-jewish-v1` × `BOTH_GREEK` ×
+ * primary lens default (`first-century-jewish-v2` × `BOTH_GREEK` ×
  * `claude-opus-4-7`) and polls the run until it completes, then refetches
  * the candidates list.
  *
@@ -29,12 +29,12 @@ interface Props {
   onCompleted?: () => void;
 }
 
-const DEFAULT_STYLE: StylePromptVersion = "first-century-jewish-v1";
+const DEFAULT_STYLE: StylePromptVersion = "first-century-jewish-v2";
 const DEFAULT_MODEL = "claude-opus-4-7";
 const DEFAULT_EFFORT = "xhigh";
 
 const STYLE_OPTIONS: ReadonlyArray<{ value: StylePromptVersion; label: string }> = [
-  { value: "first-century-jewish-v1", label: "First-century Jewish (primary)" },
+  { value: "first-century-jewish-v2", label: "First-century Jewish (primary)" },
   { value: "literal-v1", label: "Literal" },
   { value: "dynamic-v1", label: "Dynamic equivalence" },
   { value: "plainspoken-v1", label: "Plainspoken modern" },

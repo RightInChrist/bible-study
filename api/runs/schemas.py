@@ -194,6 +194,13 @@ class CandidateResponse(BaseModel):
     source_snapshot_hash: str
     hidden_bool: bool
     latency_ms: int | None = None
+    sources_seen: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Ordered labels derived from the candidate's stored snapshot "
+            "payload (sources_seen): what the agent actually saw."
+        ),
+    )
 
 
 class SentenceCandidatesResponse(BaseModel):
