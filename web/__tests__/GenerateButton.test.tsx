@@ -3,7 +3,7 @@
  *
  * Covers:
  *  - GenerateButton submits POST /api/v1/runs with the new default body
- *    (first-century-jewish-v1 × BOTH_GREEK × claude-opus-4-7).
+ *    (first-century-jewish-v2 × BOTH_GREEK × claude-opus-4-7).
  *  - The style-prompt picker can flip the request to one of the
  *    cross-check styles.
  *  - CandidateList renders simple text candidates.
@@ -44,13 +44,13 @@ afterEach(() => {
 });
 
 describe("GenerateButton", () => {
-  it("submits POST /api/v1/runs with the documented body and CSRF header (default style: first-century-jewish-v1)", async () => {
+  it("submits POST /api/v1/runs with the documented body and CSRF header (default style: first-century-jewish-v2)", async () => {
     const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
     fetchMock.mockResolvedValue(
       new Response(
         JSON.stringify({
           ...RUN_RESPONSE_FIELDS,
-          style_prompt_version: "first-century-jewish-v1",
+          style_prompt_version: "first-century-jewish-v2",
           model: "claude-opus-4-7",
         }),
         { status: 200 },
@@ -73,11 +73,72 @@ describe("GenerateButton", () => {
     const body = JSON.parse(init.body as string);
     expect(body).toEqual({
       scope: { kind: "one_sentence", sentence_id: "mat-5-4" },
-      style_prompt_version: "first-century-jewish-v1",
+      style_prompt_version: "first-century-jewish-v2",
       source_set_id: "BOTH_GREEK",
       model: "claude-opus-4-7",
       effort: "xhigh",
     });
+  });
+
+  it("defaults to the v2 lens and no longer offers v1 in the picker", async () => {
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const select = (await screen.findByTestId(
+      "generate-button__style",
+    )) as HTMLSelectElement;
+    expect(select.value).toBe("first-century-jewish-v2");
+    const values = Array.from(select.options).map((option) => option.value);
+    expect(values).toContain("first-century-jewish-v2");
+    expect(values).not.toContain("first-century-jewish-v1");
+  });
+
+  it("shows the server error message when run creation is rejected with a 409", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: "style_prompt_not_registered",
+          message:
+            "prompt 'first-century-jewish-v2' isn't in the database yet — press Re-import in the status pill.",
+          details: null,
+        }),
+        { status: 409 },
+      ),
+    );
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("style_prompt_not_registered");
+    expect(alert).toHaveTextContent(/isn't in the database yet/);
+    expect(alert).toHaveTextContent(/Re-import in the status pill/);
+  });
+
+  it("shows a plain alert for an error with no response body", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValue(
+      new Response("upstream crashed", { status: 502 }),
+    );
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/HTTP 502/);
+  });
+
+  it("shows a plain alert for a non-ApiError failure", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockRejectedValue(new Error("network down"));
+
+    renderWithProviders(<GenerateButton sentenceId="mat-5-4" />);
+    const button = await screen.findByTestId("generate-button__submit");
+    await userEvent.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/network down/);
   });
 
   it("uses the chosen style prompt from the picker dropdown", async () => {
@@ -128,6 +189,7 @@ describe("CandidateList", () => {
               candidate_text: "Blessed are the poor in spirit.",
               source_snapshot_hash: "abcd",
               hidden_bool: false,
+              sources_seen: ["SBLGNT", "Byzantine"],
             },
           ],
         }),
@@ -137,10 +199,57 @@ describe("CandidateList", () => {
 
     renderWithProviders(<CandidateList sentenceId="mat-5-4" />);
     expect(await screen.findByText(/Blessed are the poor/)).toBeInTheDocument();
-    const provenance = await screen.findByText(
-      /claude · literal-v1 · BOTH_GREEK · claude-opus-4-7 · 2026-05-03T12:00:00Z/,
+    expect(
+      await screen.findByText(/claude · literal-v1 · BOTH_GREEK/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/claude-opus-4-7 · 2026-05-03T12:00:00Z/),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("candidate-sources-seen")).toHaveTextContent(
+      "sources seen: SBLGNT, Byzantine",
     );
-    expect(provenance).toBeInTheDocument();
+  });
+
+  it("shows sources_seen next to the source-set label", async () => {
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          sentence_id: "mat-5-4",
+          candidates: [
+            {
+              candidate_id: 43,
+              sentence_id: "mat-5-4",
+              style_prompt_version: "first-century-jewish-v1",
+              source_set_id: "BOTH_GREEK",
+              model: "claude-opus-4-7",
+              generated_at: "2026-05-03T12:00:00Z",
+              candidate_text: "Blessed are the poor in spirit.",
+              source_snapshot_hash: "abcd",
+              hidden_bool: false,
+              sources_seen: [
+                "SBLGNT",
+                "Byzantine",
+                "BSB (focal verse, via context)",
+                "BSB (neighbour context)",
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    renderWithProviders(<CandidateList sentenceId="mat-5-4" />);
+    const seen = await screen.findByTestId("candidate-sources-seen");
+    expect(seen).toHaveTextContent(
+      "sources seen: SBLGNT, Byzantine, BSB (focal verse, via context), BSB (neighbour context)",
+    );
+    const provenance = seen.parentElement;
+    expect(provenance).not.toBeNull();
+    expect(provenance?.textContent).toMatch(
+      /BOTH_GREEK\s+sources seen: SBLGNT, Byzantine/,
+    );
   });
 
   it("renders nothing when there are no candidates", async () => {
@@ -192,6 +301,7 @@ describe("CandidateList", () => {
               candidate_text: candidateText,
               source_snapshot_hash: "deadbeef",
               hidden_bool: false,
+              sources_seen: ["SBLGNT", "Byzantine"],
             },
           ],
         }),

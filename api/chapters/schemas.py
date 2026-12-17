@@ -77,6 +77,14 @@ class ChapterSummaryResponse(BaseModel):
     generated_at: str
     run_id: str | None = None
     candidate_ids_consulted: list[int] = Field(default_factory=list)
+    candidates_drawn_on: int = Field(
+        ge=0,
+        description=(
+            "Number of per-sentence candidates in the summary's stored "
+            "snapshot bundle (D3). 0 flags a summary generated on an "
+            "empty red_letter_candidates list."
+        ),
+    )
     hidden_bool: bool
 
 

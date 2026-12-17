@@ -52,6 +52,7 @@ const CLAUDE_CARD: AvailableCandidate = {
     candidate_text: "Honored are those poor at the level of breath …",
     source_snapshot_hash: "deadbeef",
     hidden_bool: false,
+    sources_seen: ["SBLGNT", "Byzantine", "BSB (neighbour context)"],
   },
 };
 
@@ -91,9 +92,17 @@ describe("CandidateCard (rank)", () => {
     );
     expect(
       screen.getByText(
-        /claude · first-century-jewish-v1 · BOTH_GREEK · claude-opus-4-7\+xhigh · 2026-05-05T12:00:00Z/,
+        /claude · first-century-jewish-v1 · BOTH_GREEK/,
       ),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /claude-opus-4-7\+xhigh · 2026-05-05T12:00:00Z/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("rank-card-sources-seen")).toHaveTextContent(
+      "sources seen: SBLGNT, Byzantine, BSB (neighbour context)",
+    );
   });
 
   it("disables the hide button for translation cards", () => {

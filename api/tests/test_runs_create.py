@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.tests.fakes import FakeWorktreeSpawner
@@ -227,11 +229,65 @@ def test_style_prompt_compatible_source_sets_validated_at_run_creation(
     assert fake.calls == []
 
 
+def test_run_creation_rejects_style_prompt_missing_from_database_until_reimported(
+    runs_client: tuple[TestClient, FakeWorktreeSpawner],
+    writable_headers: dict[str, str],
+    imported_db: Path,
+    project_root: Path,
+) -> None:
+    client, fake = runs_client
+    from api.db.connection import open_connection
+    from api.importer.runner import import_fixtures
+
+    conn = open_connection(imported_db)
+    try:
+        conn.execute(
+            "DELETE FROM style_prompts WHERE prompt_version = 'first-century-jewish-v2'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sentence_id = _find_sentence_id(client, 5, 3)
+    payload = {
+        "scope": {"kind": "one_sentence", "sentence_id": sentence_id},
+        "style_prompt_version": "first-century-jewish-v2",
+        "source_set_id": "BOTH_GREEK",
+        "model": "claude-opus-4-7",
+    }
+    response = client.post("/api/v1/runs", json=payload, headers=writable_headers)
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "style_prompt_not_registered"
+    assert "not in the database yet" in body["message"]
+    assert "Re-import" in body["message"]
+    assert "status pill" in body["message"]
+
+    conn = open_connection(imported_db)
+    try:
+        run_count = conn.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0]
+    finally:
+        conn.close()
+    assert run_count == 0
+    assert fake.calls == []
+
+    import_fixtures(project_root=project_root, db_path=imported_db)
+    response = client.post("/api/v1/runs", json=payload, headers=writable_headers)
+    assert response.status_code == 200, response.text
+    final = _wait_for_run(client, response.json()["run_id"], target="completed")
+    assert final["items_completed"] == 1
+
+
+@pytest.mark.parametrize(
+    "style_prompt_version",
+    ["first-century-jewish-v1", "first-century-jewish-v2"],
+)
 def test_runs_with_first_century_jewish_v1_parses_structured_json(
     runs_client: tuple[TestClient, FakeWorktreeSpawner],
     writable_headers: dict[str, str],
+    style_prompt_version: str,
 ) -> None:
-    """``first-century-jewish-v1`` is ``output_format=json``.
+    """Both first-century-jewish versions are ``output_format=json``.
 
     The fake spawner returns a structured-fields stub; the runner must
     serialise it as JSON into ``candidate_text`` so the read API can
@@ -244,7 +300,7 @@ def test_runs_with_first_century_jewish_v1_parses_structured_json(
         "/api/v1/runs",
         json={
             "scope": {"kind": "one_sentence", "sentence_id": sentence_id},
-            "style_prompt_version": "first-century-jewish-v1",
+            "style_prompt_version": style_prompt_version,
             "source_set_id": "BOTH_GREEK",
             "model": "claude-opus-4-7",
         },
@@ -259,7 +315,7 @@ def test_runs_with_first_century_jewish_v1_parses_structured_json(
     candidates = cand_response.json()["candidates"]
     assert candidates, "expected at least one candidate"
     cand = candidates[0]
-    assert cand["style_prompt_version"] == "first-century-jewish-v1"
+    assert cand["style_prompt_version"] == style_prompt_version
 
     parsed = json.loads(cand["candidate_text"])
     expected_keys = {

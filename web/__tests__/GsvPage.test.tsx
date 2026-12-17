@@ -50,6 +50,7 @@ function fakeChapterJson(): GsvChapterResponse {
           source_set_id: "BOTH_GREEK",
           model: "claude-opus-4-7+xhigh",
           generated_at: "2026-05-05T12:57:32Z",
+          sources_seen: ["SBLGNT", "Byzantine"],
         },
       },
     ],

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from api.claude.sources_seen import sources_seen_from_json
 from api.errors import DomainError
 from api.runs.schemas import (
     CandidateResponse,
@@ -166,12 +167,15 @@ def list_sentence_candidates(
 ) -> SentenceCandidatesResponse:
     rows = conn.execute(
         """
-        SELECT candidate_id, sentence_id, style_prompt_version, source_set_id,
-               model, generated_at, candidate_text, source_snapshot_hash,
-               hidden_bool, latency_ms
-        FROM claude_candidates
-        WHERE sentence_id=?
-        ORDER BY generated_at DESC, candidate_id DESC
+        SELECT cc.candidate_id, cc.sentence_id, cc.style_prompt_version,
+               cc.source_set_id, cc.model, cc.generated_at, cc.candidate_text,
+               cc.source_snapshot_hash, cc.hidden_bool, cc.latency_ms,
+               ss.payload_json AS snapshot_payload_json
+        FROM claude_candidates cc
+        LEFT JOIN source_snapshots ss
+          ON ss.snapshot_hash = cc.source_snapshot_hash
+        WHERE cc.sentence_id=?
+        ORDER BY cc.generated_at DESC, cc.candidate_id DESC
         """,
         (sentence_id,),
     ).fetchall()
@@ -187,6 +191,7 @@ def list_sentence_candidates(
             source_snapshot_hash=row["source_snapshot_hash"],
             hidden_bool=bool(row["hidden_bool"]),
             latency_ms=int(row["latency_ms"]) if row["latency_ms"] is not None else None,
+            sources_seen=sources_seen_from_json(row["snapshot_payload_json"]),
         )
         for row in rows
     ]

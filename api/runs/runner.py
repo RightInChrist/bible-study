@@ -47,6 +47,7 @@ from api.claude.schemas import (
     StylePrompt,
 )
 from api.claude.sources import (
+    SNAPSHOT_CANON_VERSION,
     IncompatibleSourceSetError,
     build_chapter_bundle,
     resolve_source_bundle,
@@ -76,6 +77,7 @@ class RunCreationError(DomainError):
     ``code`` is one of:
       - ``claude_cli_unavailable``
       - ``unknown_style_prompt``
+      - ``style_prompt_not_registered`` (409)
       - ``incompatible_source_set``
       - ``invalid_scope``
       - ``empty_scope``
@@ -86,9 +88,17 @@ class RunCreationError(DomainError):
     status_code = 400
     code = "run_creation_failed"
 
-    def __init__(self, code: str, message: str, details: dict[str, object] | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        details: dict[str, object] | None = None,
+        status_code: int | None = None,
+    ) -> None:
         super().__init__(message=message, details=details)
         self.code = code
+        if status_code is not None:
+            self.status_code = status_code
 
 
 class RunNotFoundError(DomainError):
@@ -278,9 +288,10 @@ def create_run(
     Validation order (server-enforced):
       1. ``claude`` CLI is reachable (``spawner.cli_available()``).
       2. Style prompt exists.
-      3. Source-set is in the prompt's ``compatible_source_sets``.
-      4. Scope expands to >=1 sentence and <= ``MAX_WORKTREES_PER_RUN``.
-      5. 24h rolling run count <= ``MAX_RUNS_PER_DAY``.
+      3. Style prompt version is registered in ``style_prompts``.
+      4. Source-set is in the prompt's ``compatible_source_sets``.
+      5. Scope expands to >=1 sentence and <= ``MAX_WORKTREES_PER_RUN``.
+      6. 24h rolling run count <= ``MAX_RUNS_PER_DAY``.
 
     ``model`` is the requested base model id (e.g. ``claude-opus-4-7``);
     ``effort`` is the requested reasoning level (e.g. ``xhigh``). The
@@ -301,6 +312,20 @@ def create_run(
         )
 
     prompt = _load_style_prompt(project_root, style_prompt_version)
+    prompt_row = conn.execute(
+        "SELECT 1 FROM style_prompts WHERE prompt_version = ?",
+        (style_prompt_version,),
+    ).fetchone()
+    if prompt_row is None:
+        raise RunCreationError(
+            code="style_prompt_not_registered",
+            message=(
+                f"prompt {style_prompt_version!r} is not in the database yet — "
+                "press Re-import in the status pill to import it, then try again."
+            ),
+            details={"prompt_version": style_prompt_version},
+            status_code=409,
+        )
     try:
         validate_compatibility(prompt, source_set_id)
     except IncompatibleSourceSetError as exc:
@@ -1129,7 +1154,7 @@ def _commit_item_success(
     latency_ms: int,
 ) -> int:
     """Atomic per-sentence transaction (PLAN §Generation runner durability)."""
-    canon_version = "v1"
+    canon_version = SNAPSHOT_CANON_VERSION
     with _connect(ctx.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1189,7 +1214,7 @@ def _commit_chapter_item_success(
     ``chapter`` set instead — the chapter_summaries.summary_id is the
     completion artefact, not a claude_candidates row.
     """
-    canon_version = "v1"
+    canon_version = SNAPSHOT_CANON_VERSION
     with _connect(ctx.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:

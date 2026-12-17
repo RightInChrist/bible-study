@@ -70,7 +70,11 @@ def _domain_error_to_http(exc: RunCreationError) -> HTTPException:
     "/runs",
     response_model=RunResponse,
     response_model_exclude_none=True,
-    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+    },
 )
 async def create_run_route(
     body: CreateRunRequest,
