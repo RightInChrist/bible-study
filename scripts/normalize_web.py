@@ -7,6 +7,8 @@ Upstream: ``https://ebible.org/Scriptures/eng-web_usfm.zip`` (extract
   - ``\\v <n> <text>`` — verse marker; text continues until next \\v or \\c
   - ``\\w word|strong="Gxxxx"\\w*`` — Strong's-tagged word; we want the
     surface form (``word``), not the markup.
+  - ``\\+w word|strong="Gxxxx"\\+w*`` — the same, nested inside another
+    marker such as ``\\wj`` (words of Jesus). USFM adds the ``+``.
   - ``\\f + ... \\f*`` — footnote, drop entirely.
   - ``\\p``, ``\\q1``, ``\\q2``, ``\\m``, ``\\b``, ``\\nb`` — paragraph
     structure markers, drop.
@@ -25,8 +27,8 @@ from pathlib import Path
 
 _FOOTNOTE_PATTERN = re.compile(r"\\f\s.*?\\f\*", re.DOTALL)
 _CROSSREF_PATTERN = re.compile(r"\\x\s.*?\\x\*", re.DOTALL)
-_WORD_PATTERN = re.compile(r"\\w\s+([^|\\]+)\|[^\\]*\\w\*")
-_OTHER_TAG_PATTERN = re.compile(r"\\[a-zA-Z][a-zA-Z0-9]*\*?")
+_WORD_PATTERN = re.compile(r"\\\+?w\s+([^|\\]+)\|[^\\]*\\\+?w\*")
+_OTHER_TAG_PATTERN = re.compile(r"\\\+?[a-zA-Z][a-zA-Z0-9]*\*?")
 _VERSE_HEAD_PATTERN = re.compile(r"^\\v\s+(\d+)\s*(.*)$")
 _CHAPTER_HEAD_PATTERN = re.compile(r"^\\c\s+(\d+)\s*$")
 

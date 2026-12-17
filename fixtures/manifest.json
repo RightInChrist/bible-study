@@ -58,7 +58,7 @@
       "source_url": "https://ebible.org/Scriptures/eng-web_usfm.zip#70-MATeng-web.usfm",
       "retrieved_at": "2026-05-03T20:32:00Z",
       "release_tag": "eng-web-2026-04-23",
-      "sha256": "94f5e64f44c61575f4eef691f3cccadcc7079eff9eb4c02376cb2d02e9aebb57",
+      "sha256": "86dbbb26dfe0531b957c06e139f1ce11ab5a5334ef804bac6fb6a3f7d9983a72",
       "upstream_path": "fixtures/_upstream/web-Matt.usfm",
       "upstream_sha256": "1996298469ae3b9f851b9595ef74b01be8eb24253af59d98e3d7fbccaee0fab8",
       "normalizer": "scripts/normalize_web.py"
