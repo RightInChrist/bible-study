@@ -33,6 +33,7 @@ interface Props {
   onFocus(): void;
   onToggleTie(): void;
   onHide(): void;
+  onUnrank?(): void;
   onDragStart(): void;
   onDragOver(e: React.DragEvent<HTMLDivElement>): void;
   onDrop(): void;
@@ -46,7 +47,7 @@ function refLabel(ref: CandidateRef): string {
   return `claude · candidate ${ref.candidate_id}`;
 }
 
-function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }) {
+export function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }) {
   const provenance = `claude · ${candidate.style_prompt_version} · ${candidate.source_set_id} · ${candidate.model} · ${candidate.generated_at}`;
   return (
     <div className="rank-card__provenance" title={provenance}>
@@ -79,6 +80,7 @@ export function CandidateCard({
   onFocus,
   onToggleTie,
   onHide,
+  onUnrank,
   onDragStart,
   onDragOver,
   onDrop,
@@ -184,6 +186,17 @@ export function CandidateCard({
         >
           {entry.tied_with_above ? "untie" : "tie ↑"}
         </button>
+        {onUnrank ? (
+          <button
+            type="button"
+            className="rank-card__action"
+            data-testid="rank-card__unrank"
+            onClick={onUnrank}
+            title="Move this card back to Unranked"
+          >
+            remove
+          </button>
+        ) : null}
         <button
           type="button"
           className="rank-card__action rank-card__action--hide"
