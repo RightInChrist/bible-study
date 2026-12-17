@@ -55,6 +55,7 @@ from api.gsv.schemas import (
     SingleWinner,
     TranslationWinner,
 )
+from api.red_letter.effective import effective_red_letter_set
 
 
 def _verse_range_label(
@@ -65,66 +66,6 @@ def _verse_range_label(
     if start_chapter == end_chapter:
         return f"{start_chapter}:{start_verse}-{end_verse}"
     return f"{start_chapter}:{start_verse}-{end_chapter}:{end_verse}"
-
-
-def _red_letter_sentence_ids(conn: sqlite3.Connection) -> set[str]:
-    """v1 effective red-letter set — same shape used by ``api.sentences.service``.
-
-    The next overlay-aware slice will swap this for PLAN's canonical
-    effective-set CTE; Slice 5 follows the existing pattern so the GSV
-    coverage matches what the parallel reader paints as red-letter.
-    """
-    rows = conn.execute(
-        """
-        SELECT rls.start_sentence_id AS start_sid,
-               rls.end_sentence_id AS end_sid
-        FROM red_letter_source_ranges AS rls
-        WHERE NOT EXISTS (
-            SELECT 1 FROM red_letter_overlays AS rlo
-            WHERE rlo.source_range_id = rls.source_range_id
-              AND rlo.operation = 'reject'
-        )
-        """
-    ).fetchall()
-    if not rows:
-        return set()
-    sentence_ids: set[str] = set()
-    for row in rows:
-        sentence_ids.update(_sentence_ids_between(conn, row["start_sid"], row["end_sid"]))
-    return sentence_ids
-
-
-def _sentence_ids_between(
-    conn: sqlite3.Connection, start_sentence_id: str, end_sentence_id: str
-) -> list[str]:
-    bookends = conn.execute(
-        """
-        SELECT sentence_id, chapter, ordinal_in_chapter
-        FROM sentences
-        WHERE sentence_id IN (?, ?)
-        """,
-        (start_sentence_id, end_sentence_id),
-    ).fetchall()
-    by_id = {r["sentence_id"]: r for r in bookends}
-    if start_sentence_id == end_sentence_id:
-        return [start_sentence_id] if start_sentence_id in by_id else []
-    if len(bookends) < 2:
-        return []
-    a = by_id[start_sentence_id]
-    b = by_id[end_sentence_id]
-    rows = conn.execute(
-        """
-        SELECT sentence_id FROM sentences
-        WHERE (chapter > ? OR (chapter = ? AND ordinal_in_chapter >= ?))
-          AND (chapter < ? OR (chapter = ? AND ordinal_in_chapter <= ?))
-        ORDER BY chapter, ordinal_in_chapter
-        """,
-        (
-            a["chapter"], a["chapter"], a["ordinal_in_chapter"],
-            b["chapter"], b["chapter"], b["ordinal_in_chapter"],
-        ),
-    ).fetchall()
-    return [r["sentence_id"] for r in rows]
 
 
 def _english_text_for_range(
@@ -419,7 +360,7 @@ def compile_chapter_gsv(
         (chapter,),
     ).fetchall()
 
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    red_letter_ids = effective_red_letter_set(conn)
 
     sentences: list[GsvSentence] = []
     ranked_red_letter = 0
@@ -567,7 +508,7 @@ def compute_coverage(conn: sqlite3.Connection) -> GsvCoverageResponse:
     effective red-letter set, numerator is sentences that resolve to a
     non-tied winner OR a tie-broken winner.
     """
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    red_letter_ids = effective_red_letter_set(conn)
     chapters = conn.execute(
         "SELECT DISTINCT chapter FROM sentences ORDER BY chapter"
     ).fetchall()

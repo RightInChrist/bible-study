@@ -678,10 +678,12 @@ class ClaudeCodeWorktreeSpawner:
         model: str,
         effort: str,
     ) -> str:
-        # The prompt is passed positionally; --model and --effort pin the
-        # underlying model + reasoning budget so the candidate's identity
-        # is deterministic per generation. cwd=worktree_path means any
-        # tool calls the agent makes are scoped to the worktree.
+        # The prompt goes on stdin so large chapter bundles don't hit the
+        # per-argument argv limit (Linux MAX_ARG_STRLEN is ~128 KB).
+        # --model and --effort pin the underlying model + reasoning budget
+        # so the candidate's identity is deterministic per generation.
+        # cwd=worktree_path means any tool calls the agent makes are
+        # scoped to the worktree.
         prompt_text = input_path.read_text(encoding="utf-8")
         env = dict(os.environ)
         try:
@@ -695,14 +697,15 @@ class ClaudeCodeWorktreeSpawner:
                     effort,
                     "--output-format",
                     "text",
-                    prompt_text,
                 ],
                 cwd=str(worktree_path),
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
                 preexec_fn=os.setsid if os.name == "posix" else None,
                 text=True,
+                encoding="utf-8",
             )
         except FileNotFoundError as exc:
             raise WorktreeGenerationError(
@@ -714,7 +717,9 @@ class ClaudeCodeWorktreeSpawner:
             ) from exc
 
         try:
-            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+            stdout, stderr = proc.communicate(
+                input=prompt_text, timeout=timeout_seconds
+            )
         except subprocess.TimeoutExpired:
             self._kill_process_group(proc)
             try:

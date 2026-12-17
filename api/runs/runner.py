@@ -62,6 +62,7 @@ from api.claude.worktree import (
 from api.db.connection import open_connection
 from api.errors import DomainError
 from api.logging import get_logger
+from api.red_letter.effective import effective_red_letter_set
 from api.runs.schemas import RunScope
 from api.settings import get_settings
 
@@ -207,25 +208,18 @@ def _expand_scope(conn: sqlite3.Connection, scope: RunScope) -> list[str]:
         ).fetchall()
         return [r["sentence_id"] for r in rows]
     if kind == "all_unranked_red_letter":
+        red_letter_ids = effective_red_letter_set(conn)
         rows = conn.execute(
             """
             SELECT s.sentence_id
             FROM sentences s
-            WHERE EXISTS (
-              SELECT 1 FROM red_letter_source_ranges rls
-              JOIN sentences ss ON ss.sentence_id = rls.start_sentence_id
-              JOIN sentences se ON se.sentence_id = rls.end_sentence_id
-              WHERE (s.chapter, s.ordinal_in_chapter)
-                BETWEEN (ss.chapter, ss.ordinal_in_chapter)
-                AND (se.chapter, se.ordinal_in_chapter)
-            )
-            AND NOT EXISTS (
+            WHERE NOT EXISTS (
               SELECT 1 FROM rankings r WHERE r.sentence_id = s.sentence_id
             )
             ORDER BY s.chapter, s.ordinal_in_chapter
             """
         ).fetchall()
-        return [r["sentence_id"] for r in rows]
+        return [r["sentence_id"] for r in rows if r["sentence_id"] in red_letter_ids]
     raise ValueError(f"unknown scope kind: {kind}")
 
 
@@ -950,7 +944,6 @@ async def _run_one_chapter_item(
             summary_text = json.dumps(
                 result.parsed_candidate, ensure_ascii=False, sort_keys=True
             )
-            consulted_raw = result.parsed_candidate.get("candidate_ids_consulted", [])
         else:
             english = result.parsed_candidate.get("english", "")
             summary_text = json.dumps(
@@ -958,15 +951,12 @@ async def _run_one_chapter_item(
                 ensure_ascii=False,
                 sort_keys=True,
             )
-            consulted_raw = []
 
-        consulted_ids: list[int] = []
-        if isinstance(consulted_raw, list):
-            for item in consulted_raw:
-                if isinstance(item, int):
-                    consulted_ids.append(item)
-                elif isinstance(item, str) and item.isdigit():
-                    consulted_ids.append(int(item))
+        consulted_ids: list[int] = [
+            c.candidate_id
+            for sentence in bundle.red_letter_candidates
+            for c in sentence.candidates
+        ]
 
         try:
             summary_id = _commit_chapter_item_success(

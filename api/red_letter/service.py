@@ -30,6 +30,11 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 
+from api.red_letter.effective import (
+    EFFECTIVE_SET_SQL,
+    effective_red_letter_set,
+    sentence_ids_between,
+)
 from api.red_letter.errors import (
     CrossChapterRangeError,
     InvalidVerseRangeError,
@@ -55,63 +60,6 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-# ---------------------------------------------------------------------------
-# Canonical effective-set CTE (PLAN §Effective set computation)
-# ---------------------------------------------------------------------------
-
-
-_EFFECTIVE_SET_SQL = """
-WITH overlay_heads AS (
-  SELECT o.* FROM red_letter_overlays o
-  WHERE NOT EXISTS (
-    SELECT 1 FROM red_letter_overlays c WHERE c.parent_overlay_id = o.overlay_id
-  )
-)
-SELECT
-  COALESCE(h.start_sentence_id, s.start_sentence_id) AS start_sentence_id,
-  COALESCE(h.start_word_offset, s.start_word_offset) AS start_word_offset,
-  COALESCE(h.end_sentence_id, s.end_sentence_id) AS end_sentence_id,
-  COALESCE(h.end_word_offset, s.end_word_offset) AS end_word_offset,
-  COALESCE(h.origin, s.origin) AS origin,
-  s.source_range_id AS source_range_id,
-  h.overlay_id AS head_overlay_id
-FROM red_letter_source_ranges s
-LEFT JOIN overlay_heads h ON h.source_range_id = s.source_range_id
-WHERE COALESCE(h.rejected, 0) = 0
-UNION ALL
-SELECT
-  start_sentence_id,
-  start_word_offset,
-  end_sentence_id,
-  end_word_offset,
-  origin,
-  NULL AS source_range_id,
-  overlay_id AS head_overlay_id
-FROM overlay_heads
-WHERE source_range_id IS NULL AND rejected = 0
-"""
-
-
-def effective_red_letter_set(conn: sqlite3.Connection) -> set[str]:
-    """Return every ``sentence_id`` flagged red by the effective-set CTE.
-
-    Replaces the slice-3c stub that walked ``red_letter_source_ranges``
-    directly. Now consumes both Berean source ranges (gated on the
-    overlay head's ``rejected`` column) and manual-origin overlay heads.
-    """
-    rows = conn.execute(_EFFECTIVE_SET_SQL).fetchall()
-    if not rows:
-        return set()
-    sentence_ids: set[str] = set()
-    for row in rows:
-        start_sid = row["start_sentence_id"]
-        end_sid = row["end_sentence_id"]
-        if start_sid is None or end_sid is None:
-            continue
-        sentence_ids.update(_sentence_ids_between(conn, start_sid, end_sid))
-    return sentence_ids
-
-
 def effective_red_letter_provenance(
     conn: sqlite3.Connection,
 ) -> dict[str, RedLetterProvenance]:
@@ -123,7 +71,7 @@ def effective_red_letter_provenance(
     range's row; chain-edited source ranges report ``head_overlay_id``
     so the UI can surface the chain history.
     """
-    rows = conn.execute(_EFFECTIVE_SET_SQL).fetchall()
+    rows = conn.execute(EFFECTIVE_SET_SQL).fetchall()
     out: dict[str, RedLetterProvenance] = {}
     # Iterate manual chains last so they win on overlap.
     ordered = sorted(rows, key=lambda r: 1 if r["source_range_id"] is None else 0)
@@ -144,56 +92,9 @@ def effective_red_letter_provenance(
             source_range_id=source_range_id,
             head_overlay_id=head_overlay_id,
         )
-        for sid in _sentence_ids_between(conn, start_sid, end_sid):
+        for sid in sentence_ids_between(conn, start_sid, end_sid):
             out[sid] = provenance
     return out
-
-
-def _sentence_ids_between(
-    conn: sqlite3.Connection, start_sentence_id: str, end_sentence_id: str
-) -> list[str]:
-    """Resolve every sentence_id in the chapter-ordinal interval ``[start, end]``.
-
-    Mirrors the slice-3c helper from ``api.sentences.service``. Handles
-    multi-sentence ranges within a chapter; cross-chapter ranges work
-    too because the importer never authors them but the effective-set
-    CTE shape is the same.
-    """
-    bookends = conn.execute(
-        """
-        SELECT sentence_id, chapter, ordinal_in_chapter
-        FROM sentences
-        WHERE sentence_id IN (?, ?)
-        """,
-        (start_sentence_id, end_sentence_id),
-    ).fetchall()
-    if start_sentence_id == end_sentence_id:
-        return [start_sentence_id] if any(
-            r["sentence_id"] == start_sentence_id for r in bookends
-        ) else []
-    if len(bookends) < 2:
-        return []
-    by_id = {r["sentence_id"]: r for r in bookends}
-    start_row = by_id[start_sentence_id]
-    end_row = by_id[end_sentence_id]
-    rows = conn.execute(
-        """
-        SELECT sentence_id
-        FROM sentences
-        WHERE (chapter > ? OR (chapter = ? AND ordinal_in_chapter >= ?))
-          AND (chapter < ? OR (chapter = ? AND ordinal_in_chapter <= ?))
-        ORDER BY chapter, ordinal_in_chapter
-        """,
-        (
-            start_row["chapter"],
-            start_row["chapter"],
-            start_row["ordinal_in_chapter"],
-            end_row["chapter"],
-            end_row["chapter"],
-            end_row["ordinal_in_chapter"],
-        ),
-    ).fetchall()
-    return [row["sentence_id"] for row in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -586,7 +487,7 @@ def _affected_sentences_for_overlay(
         or overlay.end_sentence_id is None
     ):
         return []
-    return _sentence_ids_between(
+    return sentence_ids_between(
         conn, overlay.start_sentence_id, overlay.end_sentence_id
     )
 

@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     context_window_before: int = Field(default=3, ge=0, le=10)
     context_window_after: int = Field(default=3, ge=0, le=10)
 
+    # Chapter-summary bundle budget (plan §4A). Canonical chapter-bundle
+    # size in UTF-8 bytes: baseline over it is refused at run creation, and
+    # the round-robin fill stops at the first candidate that would cross it.
+    chapter_bundle_max_bytes: int = Field(default=360000, ge=1)
+
     backup_interval_seconds: int = Field(default=3600)
     backup_retention_count: int = Field(default=24)
     backup_hard_cap: int = Field(default=32)
