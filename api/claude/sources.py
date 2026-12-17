@@ -20,6 +20,7 @@ import hashlib
 import json
 import sqlite3
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from api.claude.schemas import (
@@ -37,6 +38,7 @@ from api.claude.schemas import (
 )
 from api.errors import DomainError
 from api.red_letter.effective import effective_red_letter_set
+from api.settings import get_settings
 
 
 class IncompatibleSourceSetError(DomainError):
@@ -517,6 +519,27 @@ class ChapterMissingError(DomainError):
     code = "chapter_not_found"
 
 
+class ChapterBundleTooLargeError(DomainError):
+    """Raised when the chapter bundle baseline alone exceeds the cap.
+
+    Run creation surfaces this as ``422 chapter_bundle_too_large`` with
+    ``details={"bytes": <baseline size>, "cap": <cap>}``; a rebuild at
+    dispatch fails the item ``internal`` with the same message.
+    """
+
+    status_code = 422
+    code = "chapter_bundle_too_large"
+
+    def __init__(self, *, size_bytes: int, cap: int, chapter: int) -> None:
+        super().__init__(
+            message=(
+                f"chapter {chapter} baseline bundle is {size_bytes} bytes, "
+                f"over the cap of {cap} bytes (CHAPTER_BUNDLE_MAX_BYTES)"
+            ),
+            details={"bytes": size_bytes, "cap": cap},
+        )
+
+
 def _bsb_text_for_verse(
     conn: sqlite3.Connection, *, chapter: int, start_verse: int, end_verse: int
 ) -> str | None:
@@ -618,21 +641,135 @@ def _build_chapter_red_letter_candidate(
     )
 
 
+@dataclass(frozen=True)
+class _ChapterSentenceSlot:
+    """One red-letter sentence's candidate pool for chapter-bundle selection."""
+
+    sentence_id: str
+    verse_range: str
+    baseline: ChapterRedLetterCandidate
+    remaining: list[ChapterRedLetterCandidate]
+
+
+def _assemble_chapter_bundle(
+    *,
+    chapter: int,
+    fixture_version: str,
+    prompt_version: str,
+    narrative_text: list[ChapterNarrativeSentence],
+    slots: list[_ChapterSentenceSlot],
+    chosen: list[list[ChapterRedLetterCandidate]],
+) -> ChapterBundle:
+    return ChapterBundle(
+        chapter=chapter,
+        source_set_id="CHAPTER_BUNDLE",
+        fixture_version=fixture_version,
+        prompt_version=prompt_version,
+        narrative_text=narrative_text,
+        red_letter_candidates=[
+            ChapterRedLetterSentence(
+                sentence_id=slot.sentence_id,
+                verse_range=slot.verse_range,
+                candidates=list(candidates),
+            )
+            for slot, candidates in zip(slots, chosen)
+        ],
+    )
+
+
+def _baseline_chapter_sentences(
+    conn: sqlite3.Connection,
+    *,
+    sentence_rows: list[sqlite3.Row],
+    red_letter_ids: set[str],
+    chapter: int,
+) -> list[_ChapterSentenceSlot]:
+    """Load each red-letter sentence's candidate pool, in chapter order.
+
+    Baseline pick: the top-ranked Claude candidate when the sentence is
+    ranked, otherwise the most recent non-hidden candidate. ``remaining``
+    keeps the rest in recency order for the round-robin fill.
+    """
+    slots: list[_ChapterSentenceSlot] = []
+    for row in sentence_rows:
+        sentence_id = str(row["sentence_id"])
+        if sentence_id not in red_letter_ids:
+            continue
+        candidate_rows = conn.execute(
+            """
+            SELECT candidate_id, sentence_id, style_prompt_version,
+                   source_set_id, model, generated_at, candidate_text
+            FROM claude_candidates
+            WHERE sentence_id = ? AND hidden_bool = 0
+            ORDER BY generated_at DESC, candidate_id DESC
+            """,
+            (sentence_id,),
+        ).fetchall()
+        if not candidate_rows:
+            continue
+        top_ids = _top_ranked_candidate_ids(conn, sentence_id)
+        built: list[tuple[int, ChapterRedLetterCandidate]] = [
+            (
+                int(cr["candidate_id"]),
+                _build_chapter_red_letter_candidate(
+                    candidate_row=cr,
+                    is_top_ranked=int(cr["candidate_id"]) in top_ids,
+                ),
+            )
+            for cr in candidate_rows
+        ]
+        baseline_index = next(
+            (
+                i
+                for i, (candidate_id, _cand) in enumerate(built)
+                if candidate_id in top_ids
+            ),
+            0,
+        )
+        baseline = built[baseline_index][1]
+        remaining = [
+            candidate
+            for index, (_candidate_id, candidate) in enumerate(built)
+            if index != baseline_index
+        ]
+        verse_label = (
+            f"{chapter}:{int(row['start_verse'])}"
+            if int(row["start_verse"]) == int(row["end_verse"])
+            else f"{chapter}:{int(row['start_verse'])}–{int(row['end_verse'])}"
+        )
+        slots.append(
+            _ChapterSentenceSlot(
+                sentence_id=sentence_id,
+                verse_range=verse_label,
+                baseline=baseline,
+                remaining=remaining,
+            )
+        )
+    return slots
+
+
 def build_chapter_bundle(
     conn: sqlite3.Connection,
     *,
     chapter: int,
     prompt_version: str,
 ) -> ChapterBundle:
-    """Build the chapter-summary input bundle (Slice 8).
+    """Build the chapter-summary input bundle (Slice 8 + budget).
 
     Returns a :class:`ChapterBundle` containing:
       - ``narrative_text``: every SBLGNT sentence in the chapter, in
         ordinal order, with the BSB English approximation and a
         red-letter flag.
-      - ``red_letter_candidates``: per red-letter sentence, the list of
-        non-hidden Claude candidates, sorted top-ranked first then by
-        ``generated_at`` descending.
+      - ``red_letter_candidates``: per red-letter sentence, non-hidden
+        Claude candidates selected in two passes under
+        ``CHAPTER_BUNDLE_MAX_BYTES`` (canonical UTF-8 bytes):
+          1. baseline: one candidate per sentence, in chapter order — the
+             top-ranked candidate when ranked, otherwise the most recent
+             non-hidden one;
+          2. fill: further non-hidden candidates round-robin in chapter
+             order (each sentence's next most recent), stopping at the
+             first candidate that would cross the cap.
+        A baseline alone over the cap raises :class:`ChapterBundleTooLargeError`.
 
     Sentences without any non-hidden candidates are omitted from
     ``red_letter_candidates`` per the prompt fixture's contract.
@@ -681,54 +818,58 @@ def build_chapter_bundle(
             )
         )
 
-    red_letter_sentences: list[ChapterRedLetterSentence] = []
-    for row in sentence_rows:
-        sentence_id = row["sentence_id"]
-        if sentence_id not in red_letter_ids:
-            continue
-        candidate_rows = conn.execute(
-            """
-            SELECT candidate_id, sentence_id, style_prompt_version,
-                   source_set_id, model, generated_at, candidate_text
-            FROM claude_candidates
-            WHERE sentence_id = ? AND hidden_bool = 0
-            ORDER BY generated_at DESC, candidate_id DESC
-            """,
-            (sentence_id,),
-        ).fetchall()
-        if not candidate_rows:
-            continue
-        top_ids = _top_ranked_candidate_ids(conn, sentence_id)
-        candidates: list[ChapterRedLetterCandidate] = [
-            _build_chapter_red_letter_candidate(
-                candidate_row=cr,
-                is_top_ranked=int(cr["candidate_id"]) in top_ids,
-            )
-            for cr in candidate_rows
-        ]
-        # Sort: top-ranked first, then preserve generated_at desc order.
-        candidates.sort(key=lambda c: (0 if c.is_top_ranked else 1,))
-        verse_label = (
-            f"{chapter}:{int(row['start_verse'])}"
-            if int(row["start_verse"]) == int(row["end_verse"])
-            else f"{chapter}:{int(row['start_verse'])}–{int(row['end_verse'])}"
-        )
-        red_letter_sentences.append(
-            ChapterRedLetterSentence(
-                sentence_id=sentence_id,
-                verse_range=verse_label,
-                candidates=candidates,
-            )
-        )
-
-    return ChapterBundle(
+    cap = get_settings().chapter_bundle_max_bytes
+    slots = _baseline_chapter_sentences(
+        conn,
+        sentence_rows=list(sentence_rows),
+        red_letter_ids=red_letter_ids,
         chapter=chapter,
-        source_set_id="CHAPTER_BUNDLE",
+    )
+    chosen: list[list[ChapterRedLetterCandidate]] = [
+        [slot.baseline] for slot in slots
+    ]
+    current_bundle = _assemble_chapter_bundle(
+        chapter=chapter,
         fixture_version=fixture_version,
         prompt_version=prompt_version,
         narrative_text=narrative,
-        red_letter_candidates=red_letter_sentences,
+        slots=slots,
+        chosen=chosen,
     )
+    baseline_bytes = len(canonicalize_chapter_bundle(current_bundle))
+    if baseline_bytes > cap:
+        raise ChapterBundleTooLargeError(
+            size_bytes=baseline_bytes, cap=cap, chapter=chapter
+        )
+
+    remaining: list[list[ChapterRedLetterCandidate]] = [
+        list(slot.remaining) for slot in slots
+    ]
+    while slots:
+        accepted_any = False
+        for index, _slot in enumerate(slots):
+            if not remaining[index]:
+                continue
+            candidate = remaining[index][0]
+            chosen[index].append(candidate)
+            trial_bundle = _assemble_chapter_bundle(
+                chapter=chapter,
+                fixture_version=fixture_version,
+                prompt_version=prompt_version,
+                narrative_text=narrative,
+                slots=slots,
+                chosen=chosen,
+            )
+            if len(canonicalize_chapter_bundle(trial_bundle)) > cap:
+                chosen[index].pop()
+                return current_bundle
+            remaining[index].pop(0)
+            current_bundle = trial_bundle
+            accepted_any = True
+        if not accepted_any:
+            break
+
+    return current_bundle
 
 
 def canonicalize_chapter_bundle(bundle: ChapterBundle) -> bytes:

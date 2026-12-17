@@ -28,7 +28,7 @@ Slice 2 lifts that stub to **full Matthew (28 chapters)**:
   `GET /api/v1/sentences?chapter=N`,
   `GET /api/v1/sentences/{sentence_id}/parallel`.
 - pytest suite covering the slice's invariants.
-- Eval seed (`bible_study_idempotent_import.py`) registered with the local
+- Eval fixture (`evals/fixtures/bible.json` in `pagehub-io/platform`) registered with the local
   evals harness at `http://localhost:4002`.
 
 Deferred to follow-up slices: write endpoints (rankings / overlays /
@@ -133,11 +133,16 @@ BIND_HOST=0.0.0.0 BIND_HOST_ALLOW_NON_LOCAL=1 \
   ENV=development \
   .venv/bin/python -m scripts.serve
 
-# Seed the requests + collection in the local evals service:
-.venv/bin/python ~/github/pagehub-io/platform/evals/seeds/bible_study_idempotent_import.py \
-  --bible-study-url http://host.docker.internal:8000
+# Load the requests + collections into the local evals service:
+make seed-evals
 
-# Trigger the run (collection_id printed by the seed script):
+# Tell the evals service where the API is. This creates the `default`
+# environment; if one exists, add `bible_study_url` to its variables instead:
+curl -X POST http://localhost:4002/v1/environments \
+  -H 'content-type: application/json' \
+  -d '{"name":"default","variables":[{"key":"bible_study_url","value":"http://host.docker.internal:8000","kind":"plain"}]}'
+
+# Trigger the run (collection ids: GET http://localhost:4002/v1/collections):
 curl -X POST http://localhost:4002/v1/runs \
   -H 'content-type: application/json' \
   -d '{"factory_key":"bible_study","collection_id":"<id>"}'
