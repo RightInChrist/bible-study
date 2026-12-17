@@ -124,3 +124,44 @@ def test_nuke_db_refuses_while_api_is_up(tmp_path: Path) -> None:
     assert db.exists()
     backups_dir = tmp_path / "backups"
     assert not backups_dir.exists() or not list(backups_dir.glob("*-manual-*.db"))
+
+
+def test_nuke_db_unreadable_database_reports_error_without_traceback(
+    tmp_path: Path,
+) -> None:
+    import socket
+
+    db = tmp_path / "bible_study.db"
+    garbage = b"this is definitely not a sqlite database"
+    db.write_bytes(garbage)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+
+    env = {
+        "DATABASE_PATH": str(db),
+        "PROJECT_ROOT_OVERRIDE": str(tmp_path),
+        "BIND_PORT": str(port),
+        "PATH": "/usr/bin:/bin",
+    }
+    repo_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.nuke_db", "--confirm", "1"],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    assert "Traceback" not in result.stdout
+    assert db.exists()
+    assert db.read_bytes() == garbage
+    backups_dir = tmp_path / "backups"
+    assert not backups_dir.exists() or not list(backups_dir.glob("*.db"))
+    output = result.stdout + result.stderr
+    assert "make restore" in output
+    assert "by hand" in output

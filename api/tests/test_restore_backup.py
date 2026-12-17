@@ -210,3 +210,21 @@ def test_restore_copy_is_atomic_so_a_mid_copy_crash_keeps_live_db(
 
     assert db.read_bytes() == original_bytes
     assert not Path(f"{db}.restore-tmp").exists()
+
+
+def test_restore_names_quarantined_live_db_when_chosen_backup_fails_integrity(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "bible_study.db"
+    db.write_bytes(b"this is definitely not a sqlite database")
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"this backup is also not a sqlite database")
+    backups_dir = tmp_path / "backups"
+
+    with pytest.raises(RestoreError) as exc_info:
+        restore_backup(db, corrupt, health_port=_free_port())
+
+    assert exc_info.value.code == "integrity_check_failed"
+    quarantined = list(backups_dir.glob("*-pre-restore-*.db"))
+    assert len(quarantined) == 1
+    assert str(quarantined[0]) in exc_info.value.message

@@ -202,10 +202,15 @@ def restore_backup(
         )
 
     if pre_restore_path is None:
-        raise RestoreError(
-            "integrity_check_failed",
-            "restored backup failed PRAGMA integrity_check and no pre-restore backup exists",
+        message = (
+            "restored backup failed PRAGMA integrity_check and no pre-restore "
+            "backup exists"
         )
+        if quarantined_path is not None:
+            message += (
+                f"; the original live database was set aside at {quarantined_path}"
+            )
+        raise RestoreError("integrity_check_failed", message)
 
     _remove_wal_and_shm(db_path)
     _atomic_copy(pre_restore_path, db_path)
