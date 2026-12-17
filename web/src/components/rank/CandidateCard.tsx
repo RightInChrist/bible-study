@@ -21,10 +21,7 @@ import type {
 } from "../../api/types";
 import { parseStructured } from "../../candidates/parseStructured";
 import { SourcesSeen } from "../SourcesSeen";
-import {
-  hasStructuredSections,
-  StructuredCandidate,
-} from "../StructuredCandidate";
+import { CandidateNotes } from "./CandidateNotes";
 
 interface Props {
   entry: RankingEntry;
@@ -87,10 +84,6 @@ export function CandidateCard({
   onDragEnd,
 }: Props) {
   const suppressDragRef = useRef(false);
-  const structured =
-    card.kind === "claude"
-      ? parseStructured(card.candidate.candidate_text)
-      : null;
   const text = cardText(card);
   const positionLabel = entry.tied_with_above
     ? `=${entry.rank}`
@@ -129,44 +122,7 @@ export function CandidateCard({
       </div>
       <div className="rank-card__body">
         <div className="rank-card__text">{text}</div>
-        {structured && hasStructuredSections(structured) ? (
-          <details
-            className="rank-card__notes"
-            data-testid="rank-card__notes"
-            draggable={false}
-            onMouseDown={() => {
-              suppressDragRef.current = true;
-              window.addEventListener(
-                "mouseup",
-                () => {
-                  suppressDragRef.current = false;
-                },
-                { once: true },
-              );
-            }}
-            onMouseUp={() => {
-              suppressDragRef.current = false;
-            }}
-            onDragStart={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-          >
-            <summary
-              className="rank-card__notes-summary"
-              data-testid="rank-card__notes-summary"
-              draggable={false}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.stopPropagation();
-                }
-              }}
-            >
-              Notes
-            </summary>
-            <StructuredCandidate candidate={structured} showEnglish={false} />
-          </details>
-        ) : null}
+        <CandidateNotes card={card} suppressDragRef={suppressDragRef} />
         {card.kind === "claude" ? (
           <ClaudeProvenance candidate={card.candidate} />
         ) : (

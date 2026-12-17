@@ -581,6 +581,7 @@ function RankEditor({
           <UnrankedList
             cards={unrankedCards}
             onAdd={addCard}
+            onHide={(card) => void onHide(card)}
             onDragStart={onUnrankedDragStart}
             onDragEnd={onUnrankedDragEnd}
           />

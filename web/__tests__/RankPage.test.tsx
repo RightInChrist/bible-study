@@ -752,6 +752,48 @@ describe("RankPage keyboard and hide", () => {
     expect(screen.queryAllByTestId("rank-card")).toHaveLength(0);
   });
 
+  it("shows an unranked Claude card's English and notes, and can hide it from there", async () => {
+    const card = claudeCard(
+      103,
+      JSON.stringify({ english: "Plain English.", audience: "the crowd" }),
+    );
+    const hideHandler = vi.fn((id: string) => ({
+      status: 200,
+      json: fakeRanking(id, {
+        version: 1,
+        available_candidates: [],
+        hidden_combos: [
+          {
+            sentence_id: id,
+            style_prompt_version: "literal-v1",
+            source_set_id: "BOTH_GREEK",
+            model: "claude-opus-4-7+xhigh",
+            hidden_at: "2026-05-05T00:00:00Z",
+            version: 1,
+          },
+        ],
+      }),
+    }));
+    mountFetch({
+      rankings: { "mat-5-3": { available_candidates: [card] } },
+      hideHandler,
+    });
+    renderRank();
+    const unranked = await screen.findByTestId("unranked-card");
+    expect(unranked).toHaveTextContent("Plain English.");
+    expect(unranked.textContent).not.toContain("{");
+    const summary = within(unranked).getByText("Notes");
+    await userEvent.click(summary);
+    expect(summary.closest("details")).toHaveAttribute("open");
+    expect(unranked).toHaveTextContent("the crowd");
+
+    await userEvent.click(within(unranked).getByTestId("unranked-card__hide"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("unranked-card")).not.toBeInTheDocument(),
+    );
+    expect(hideHandler).toHaveBeenCalledOnce();
+  });
+
   it("hiding one of two candidates of the same combination drops both and keeps other unsaved edits", async () => {
     const bsbCard: AvailableCandidate = {
       kind: "translation",

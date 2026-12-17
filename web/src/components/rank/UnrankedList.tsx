@@ -3,13 +3,17 @@
  * draft (Designer Flow 5 — Unranked). Cards here do not contribute to
  * the GSV until the user adds them to the ranked list.
  */
+import { useRef } from "react";
+
 import type { AvailableCandidate } from "../../api/types";
 import { cardText, ClaudeProvenance } from "./CandidateCard";
 import { candidateRefForCard, candidateRefKey } from "./CandidateList";
+import { CandidateNotes } from "./CandidateNotes";
 
 interface Props {
   cards: AvailableCandidate[];
   onAdd(card: AvailableCandidate): void;
+  onHide(card: AvailableCandidate): void;
   onDragStart(card: AvailableCandidate): void;
   onDragEnd(): void;
 }
@@ -17,9 +21,11 @@ interface Props {
 export function UnrankedList({
   cards,
   onAdd,
+  onHide,
   onDragStart,
   onDragEnd,
 }: Props) {
+  const suppressDragRef = useRef(false);
   return (
     <section
       className="rank-unranked"
@@ -39,6 +45,10 @@ export function UnrankedList({
             data-testid="unranked-card"
             draggable
             onDragStart={(e) => {
+              if (suppressDragRef.current) {
+                e.preventDefault();
+                return;
+              }
               if (e.dataTransfer) {
                 e.dataTransfer.effectAllowed = "move";
                 e.dataTransfer.setData("text/plain", refKey);
@@ -49,6 +59,7 @@ export function UnrankedList({
           >
             <div className="rank-unranked-card__body">
               <div className="rank-card__text">{cardText(card)}</div>
+              <CandidateNotes card={card} suppressDragRef={suppressDragRef} />
               {card.kind === "claude" ? (
                 <ClaudeProvenance candidate={card.candidate} />
               ) : (
@@ -57,14 +68,27 @@ export function UnrankedList({
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className="rank-card__action"
-              data-testid="unranked-card__add"
-              onClick={() => onAdd(card)}
-            >
-              add to ranking
-            </button>
+            <div className="rank-card__actions">
+              <button
+                type="button"
+                className="rank-card__action"
+                data-testid="unranked-card__add"
+                onClick={() => onAdd(card)}
+              >
+                add to ranking
+              </button>
+              {card.kind === "claude" ? (
+                <button
+                  type="button"
+                  className="rank-card__action rank-card__action--hide"
+                  data-testid="unranked-card__hide"
+                  onClick={() => onHide(card)}
+                  title="Hide this combo from this sentence"
+                >
+                  hide
+                </button>
+              ) : null}
+            </div>
           </div>
         );
       })}

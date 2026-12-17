@@ -632,6 +632,15 @@ button:disabled {
   font-size: 0.95rem;
   line-height: 1.4;
 }
+.rank-card__notes {
+  margin-top: 0.3rem;
+}
+.rank-card__notes-summary {
+  width: fit-content;
+  font-size: 0.8rem;
+  color: var(--muted-fg);
+  cursor: pointer;
+}
 .rank-card__provenance {
   margin-top: 0.3rem;
   font-size: 0.7rem;
