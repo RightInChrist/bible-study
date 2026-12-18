@@ -78,15 +78,30 @@ export function readingCardFromRef(
   };
 }
 
+export function imaginedListenerText(
+  listener: string | null | undefined,
+): string | null {
+  return listener ? `Imagined listener: ${listener}` : null;
+}
+
+export function modelEffortText(
+  harness: string,
+  model: string,
+  effort: string,
+): string {
+  return `${harness} · ${model}+${effort}`;
+}
+
 export function readingProvenanceText(card: ReadingCandidateCard): string {
   const parts: string[] = [
     "reading",
     card.recipe_name,
   ];
-  if (card.listener) {
-    parts.push(`Imagined listener: ${card.listener}`);
+  const listenerLabel = imaginedListenerText(card.listener);
+  if (listenerLabel) {
+    parts.push(listenerLabel);
   }
-  parts.push(card.harness, card.model, card.effort);
+  parts.push(modelEffortText(card.harness, card.model, card.effort));
   parts.push(`model ran ${card.model_ran}`);
   parts.push(card.generated_at);
   return parts.join(" · ");

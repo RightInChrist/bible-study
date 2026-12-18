@@ -461,6 +461,52 @@ export interface TieBreakResponse {
   version: number;
 }
 
+
+// ---------------------------------------------------------------------------
+// Compare tab readings — mirrors api/readings/schemas.py
+// ---------------------------------------------------------------------------
+
+export interface SentenceReadingRecipe {
+  id: string;
+  name: string;
+  harness: string;
+  model: string;
+  effort: string;
+  listener?: string | null;
+  prompt_id?: string | null;
+}
+
+export interface SentenceReading {
+  id: string;
+  english: string;
+  heard_as?: string | null;
+  grounds?: string | null;
+  unsure?: string | null;
+  flags: string[];
+  generated_at: string;
+  model_ran: string;
+  recipe: SentenceReadingRecipe;
+  legacy_candidate_id?: number | null;
+  legacy_candidate_present: boolean;
+  hidden: boolean;
+  match_state: "matched" | "placed";
+}
+
+export interface ReadingRecipeOption {
+  id: string;
+  name: string;
+}
+
+export interface SentenceReadingsResponse {
+  sentence_id: string;
+  verse_label: string;
+  text_sblgnt: string;
+  readings: SentenceReading[];
+  recipes: ReadingRecipeOption[];
+  models: string[];
+  listeners: string[];
+}
+
 // ---------------------------------------------------------------------------
 // GSV (Slice 5) — mirrors api/gsv/schemas.py
 // ---------------------------------------------------------------------------
