@@ -76,11 +76,20 @@ class ReadingRecipeInfo(BaseModel):
 
 
 class ReadingCandidateRef(BaseModel):
-    """Discriminated-union variant for a loaded reading.
+    """Request variant for a loaded reading: only the reading id."""
 
-    Requests only need ``reading_id``. Responses carry the same fields as
-    :class:`ReadingCandidateCard` (recipe, English, body, provenance) so a
-    ranked reading can be rendered without another lookup.
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    reading_id: str
+
+
+class ReadingCandidateResponseRef(BaseModel):
+    """Response variant for a loaded reading, with its card fields.
+
+    Responses carry the same fields as :class:`ReadingCandidateCard`
+    (recipe, English, body, provenance) so a ranked reading can be
+    rendered without another lookup.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -107,6 +116,15 @@ CandidateRef = Annotated[
     Field(discriminator="kind"),
 ]
 
+CandidateResponseRef = Annotated[
+    Union[
+        TranslationCandidateRef,
+        ClaudeCandidateRef,
+        ReadingCandidateResponseRef,
+    ],
+    Field(discriminator="kind"),
+]
+
 
 class RankingEntry(BaseModel):
     """One ranked card. ``position`` is the order Gavin saved (1..N);
@@ -118,6 +136,17 @@ class RankingEntry(BaseModel):
     only in v1 (multi-card tie groups via consecutive ``tied_with_above``
     flags); a richer tie-group shape is a polish slice.
     """
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int = Field(ge=1)
+    rank: int = Field(ge=1)
+    tied_with_above: bool = False
+    candidate_ref: CandidateResponseRef
+
+
+class RankingEntryRequest(BaseModel):
+    """One ranked card as submitted on ``PUT .../ranking``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -238,7 +267,7 @@ class RankingWriteRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    entries: list[RankingEntry] = Field(default_factory=list)
+    entries: list[RankingEntryRequest] = Field(default_factory=list)
     notes: str | None = None
 
 
@@ -292,7 +321,7 @@ class TieBreakResponse(BaseModel):
 
     sentence_id: str
     resolved_at: str
-    winner: CandidateRef
-    tied_against: list[CandidateRef] = Field(default_factory=list)
+    winner: CandidateResponseRef
+    tied_against: list[CandidateResponseRef] = Field(default_factory=list)
     reason: str
     version: int = Field(ge=1)

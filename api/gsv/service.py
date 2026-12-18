@@ -438,6 +438,17 @@ def _latest_tie_break(
     ).fetchone()
 
 
+def _applicable_tie_break_winner(
+    conn: sqlite3.Connection,
+    tb_row: sqlite3.Row,
+    winners: list[SingleWinner],
+) -> SingleWinner | None:
+    tb_winner = _tie_break_winner(tb_row, conn)
+    if _winner_signature(tb_winner) not in _signature_set(winners):
+        return None
+    return tb_winner
+
+
 def _tie_break_winner(
     row: sqlite3.Row, conn: sqlite3.Connection
 ) -> SingleWinner:
@@ -707,26 +718,27 @@ def _resolve_sentence(
         # multiple winners at top rank — check for tie-break decision
         tb_row = _latest_tie_break(conn, sentence_id)
         if tb_row is not None:
-            tb_winner = _tie_break_winner(tb_row, conn)
-            tied_against = _tied_against_from_json(
-                tb_row["tied_against_json"], conn
-            )
-            text = _resolve_text(
-                tb_winner, conn,
-                start_chapter=start_chapter, start_verse=start_verse,
-                end_chapter=end_chapter, end_verse=end_verse,
-                sblgnt_text=sblgnt_text,
-            )
-            return (
-                GsvTieBrokenProvenance(
-                    winner=tb_winner,
-                    tied_against=tied_against,
-                    resolved_at=tb_row["resolved_at"],
-                ),
-                text,
-                True,
-                False,
-            )
+            tb_winner = _applicable_tie_break_winner(conn, tb_row, winners)
+            if tb_winner is not None:
+                tied_against = _tied_against_from_json(
+                    tb_row["tied_against_json"], conn
+                )
+                text = _resolve_text(
+                    tb_winner, conn,
+                    start_chapter=start_chapter, start_verse=start_verse,
+                    end_chapter=end_chapter, end_verse=end_verse,
+                    sblgnt_text=sblgnt_text,
+                )
+                return (
+                    GsvTieBrokenProvenance(
+                        winner=tb_winner,
+                        tied_against=tied_against,
+                        resolved_at=tb_row["resolved_at"],
+                    ),
+                    text,
+                    True,
+                    False,
+                )
         return (
             GsvTieProvenance(entries=winners),
             "",
@@ -795,8 +807,12 @@ def compute_coverage(conn: sqlite3.Connection) -> GsvCoverageResponse:
             if len(top_entries) == 1:
                 chapter_ranked += 1
                 continue
+            winners = [_row_to_winner(r, conn) for r in top_entries]
             tb = _latest_tie_break(conn, sid)
-            if tb is not None:
+            if (
+                tb is not None
+                and _applicable_tie_break_winner(conn, tb, winners) is not None
+            ):
                 chapter_ranked += 1
             else:
                 chapter_ties += 1

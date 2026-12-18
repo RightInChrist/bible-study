@@ -617,3 +617,616 @@ def test_tie_break_winner_must_be_one_of_the_tied_entries_and_valid_reading(
         headers={**writable_headers, "If-Match": version},
     )
     assert good.status_code == 200, good.text
+
+
+def _ranking_status(db_path: Path, sentence_id: str) -> str:
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT status FROM rankings WHERE sentence_id = ?", (sentence_id,)
+        ).fetchone()
+        assert row is not None, sentence_id
+        return str(row[0])
+    finally:
+        conn.close()
+
+
+def _tie_break_count(db_path: Path, sentence_id: str) -> int:
+    conn = sqlite3.connect(db_path)
+    try:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM tie_break_decisions WHERE sentence_id = ?",
+                (sentence_id,),
+            ).fetchone()[0]
+        )
+    finally:
+        conn.close()
+
+
+def test_hiding_the_recipe_of_a_tie_winner_leaves_an_unresolved_tie(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rid = "20261217T102030Z-00000021"
+    english = "The hidden reading must not reach the GSV."
+    _load_reading(
+        tmp_path / "readings",
+        imported_db,
+        capsys,
+        "mat-5-4",
+        reading_id=rid,
+        english=english,
+    )
+    recipe_id = _recipe_id(imported_db, rid)
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BLB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 3,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {"kind": "reading", "reading_id": rid},
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    version = ranked.json()["version"]
+    tb = client.post(
+        "/api/v1/sentences/mat-5-4/tie-break",
+        json={
+            "winner": {"kind": "reading", "reading_id": rid},
+            "tied_against": [
+                {"kind": "translation", "name": "BSB", "verse_range": "5:3"},
+                {"kind": "translation", "name": "BLB", "verse_range": "5:3"},
+            ],
+        },
+        headers={**writable_headers, "If-Match": str(version)},
+    )
+    assert tb.status_code == 200, tb.text
+    before = client.get("/api/v1/gsv/5?format=json").json()
+    before_sentence = next(
+        s for s in before["sentences"] if s["sentence_id"] == "mat-5-4"
+    )
+    assert before_sentence["provenance"]["kind"] == "tie-broken"
+    assert before_sentence["text"] == english
+
+    hide = client.post(
+        "/api/v1/sentences/mat-5-4/hidden-recipes",
+        json={"recipe_id": recipe_id},
+        headers={**writable_headers, "If-Match": str(tb.json()["version"])},
+    )
+    assert hide.status_code == 200, hide.text
+
+    gsv = client.get("/api/v1/gsv/5?format=json").json()
+    sentence = next(
+        s for s in gsv["sentences"] if s["sentence_id"] == "mat-5-4"
+    )
+    assert sentence["provenance"]["kind"] == "tie"
+    assert sentence["text"] == ""
+    assert gsv["coverage"]["unresolved_ties"] >= 1
+    markdown = client.get("/api/v1/gsv/5?format=markdown").text
+    assert "[TIE: see provenance]" in markdown
+    assert english not in markdown
+    plain = client.get("/api/v1/gsv/5?format=text")
+    assert plain.status_code == 409, plain.text
+    assert plain.json()["code"] == "unresolved_ties"
+    assert "mat-5-4" in plain.json()["details"]["offending_sentences"]
+    coverage = client.get("/api/v1/gsv/coverage").json()
+    assert coverage["ch5_ranked"] == 0
+    assert any(
+        c["chapter"] == 5 and c["unresolved_ties"] >= 1
+        for c in coverage["per_chapter"]
+    )
+
+
+def test_put_ranking_that_drops_tie_break_translation_winner_leaves_a_tie(
+    client: TestClient,
+    writable_headers: dict[str, str],
+) -> None:
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "WEB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 3,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BLB",
+                        "verse_range": "5:3",
+                    },
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    tb = client.post(
+        "/api/v1/sentences/mat-5-4/tie-break",
+        json={
+            "winner": {
+                "kind": "translation",
+                "name": "WEB",
+                "verse_range": "5:3",
+            },
+            "tied_against": [
+                {"kind": "translation", "name": "BSB", "verse_range": "5:3"},
+                {"kind": "translation", "name": "BLB", "verse_range": "5:3"},
+            ],
+        },
+        headers={
+            **writable_headers,
+            "If-Match": str(ranked.json()["version"]),
+        },
+    )
+    assert tb.status_code == 200, tb.text
+    updated = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BLB",
+                        "verse_range": "5:3",
+                    },
+                },
+            ],
+            "notes": None,
+        },
+        headers={
+            **writable_headers,
+            "If-Match": str(tb.json()["version"]),
+        },
+    )
+    assert updated.status_code == 200, updated.text
+
+    gsv = client.get("/api/v1/gsv/5?format=json").json()
+    sentence = next(
+        s for s in gsv["sentences"] if s["sentence_id"] == "mat-5-4"
+    )
+    assert sentence["provenance"]["kind"] == "tie"
+    assert sentence["text"] == ""
+    assert gsv["coverage"]["unresolved_ties"] >= 1
+    markdown = client.get("/api/v1/gsv/5?format=markdown").text
+    assert "[TIE: see provenance]" in markdown
+    plain = client.get("/api/v1/gsv/5?format=text")
+    assert plain.status_code == 409, plain.text
+    assert plain.json()["code"] == "unresolved_ties"
+    coverage = client.get("/api/v1/gsv/coverage").json()
+    assert coverage["ch5_ranked"] == 0
+    assert any(
+        c["chapter"] == 5 and c["unresolved_ties"] >= 1
+        for c in coverage["per_chapter"]
+    )
+
+
+def test_put_ranking_that_drops_tie_break_claude_winner_leaves_a_tie(
+    client: TestClient,
+    imported_db: Path,
+    writable_headers: dict[str, str],
+) -> None:
+    seed_candidate(imported_db, sentence_id="mat-5-4", candidate_id=901)
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {"kind": "claude", "candidate_id": 901},
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    tb = client.post(
+        "/api/v1/sentences/mat-5-4/tie-break",
+        json={
+            "winner": {"kind": "claude", "candidate_id": 901},
+            "tied_against": [
+                {"kind": "translation", "name": "BSB", "verse_range": "5:3"}
+            ],
+        },
+        headers={
+            **writable_headers,
+            "If-Match": str(ranked.json()["version"]),
+        },
+    )
+    assert tb.status_code == 200, tb.text
+    updated = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BLB",
+                        "verse_range": "5:3",
+                    },
+                },
+            ],
+            "notes": None,
+        },
+        headers={
+            **writable_headers,
+            "If-Match": str(tb.json()["version"]),
+        },
+    )
+    assert updated.status_code == 200, updated.text
+
+    gsv = client.get("/api/v1/gsv/5?format=json").json()
+    sentence = next(
+        s for s in gsv["sentences"] if s["sentence_id"] == "mat-5-4"
+    )
+    assert sentence["provenance"]["kind"] == "tie"
+    assert sentence["text"] == ""
+    assert gsv["coverage"]["unresolved_ties"] >= 1
+
+
+def test_tie_break_rejects_bad_reading_in_tied_against_and_stores_nothing(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "readings"
+    rid = "20261217T102030Z-00000022"
+    other = "20261217T102030Z-00000023"
+    _load_reading(root, imported_db, capsys, "mat-5-4", reading_id=rid)
+    _load_reading(root, imported_db, capsys, "mat-5-5", reading_id=other)
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {"kind": "reading", "reading_id": rid},
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    version = ranked.json()["version"]
+
+    for bad_id in (other, "20261217T102030Z-deadbeef"):
+        bad = client.post(
+            "/api/v1/sentences/mat-5-4/tie-break",
+            json={
+                "winner": {
+                    "kind": "translation",
+                    "name": "BSB",
+                    "verse_range": "5:3",
+                },
+                "tied_against": [
+                    {"kind": "reading", "reading_id": bad_id}
+                ],
+            },
+            headers={**writable_headers, "If-Match": str(version)},
+        )
+        assert bad.status_code == 422, (bad_id, bad.text)
+        body = bad.json()
+        assert body["code"]
+        assert bad_id in body["message"]
+        assert _tie_break_count(imported_db, "mat-5-4") == 0
+        current = client.get("/api/v1/sentences/mat-5-4/ranking").json()
+        assert current["version"] == version
+
+
+def test_tie_break_rejects_bad_reading_in_tied_against_when_nothing_is_ranked(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "readings"
+    other = "20261217T102030Z-00000033"
+    _load_reading(root, imported_db, capsys, "mat-5-5", reading_id=other)
+
+    for bad_id in (other, "20261217T102030Z-deadbeef"):
+        bad = client.post(
+            "/api/v1/sentences/mat-5-4/tie-break",
+            json={
+                "winner": {
+                    "kind": "translation",
+                    "name": "BSB",
+                    "verse_range": "5:3",
+                },
+                "tied_against": [
+                    {"kind": "reading", "reading_id": bad_id}
+                ],
+            },
+            headers={**writable_headers, "If-Match": "0"},
+        )
+        assert bad.status_code == 422, (bad_id, bad.text)
+        assert _tie_break_count(imported_db, "mat-5-4") == 0
+
+
+def test_tie_break_accepts_tied_reading_in_tied_against_and_reimport_succeeds(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rid = "20261217T102030Z-00000024"
+    _load_reading(
+        tmp_path / "readings",
+        imported_db,
+        capsys,
+        "mat-5-4",
+        reading_id=rid,
+    )
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+                {
+                    "position": 2,
+                    "rank": 1,
+                    "tied_with_above": True,
+                    "candidate_ref": {"kind": "reading", "reading_id": rid},
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    tb = client.post(
+        "/api/v1/sentences/mat-5-4/tie-break",
+        json={
+            "winner": {
+                "kind": "translation",
+                "name": "BSB",
+                "verse_range": "5:3",
+            },
+            "tied_against": [{"kind": "reading", "reading_id": rid}],
+        },
+        headers={
+            **writable_headers,
+            "If-Match": str(ranked.json()["version"]),
+        },
+    )
+    assert tb.status_code == 200, tb.text
+    assert tb.json()["winner"]["name"] == "BSB"
+    assert tb.json()["tied_against"][0]["reading_id"] == rid
+
+    reimport = client.post(
+        "/api/v1/admin/reimport",
+        json={"force": False},
+        headers=writable_headers,
+    )
+    assert reimport.status_code == 200, reimport.text
+    assert _tie_break_count(imported_db, "mat-5-4") == 1
+
+
+def test_hide_recipe_renumbers_remaining_entries_and_recomputes_status(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "readings"
+    rid = "20261217T102030Z-00000025"
+    only = "20261217T102030Z-00000026"
+    _load_reading(root, imported_db, capsys, "mat-5-4", reading_id=rid)
+    _load_reading(root, imported_db, capsys, "mat-5-5", reading_id=only)
+    recipe_id = _recipe_id(imported_db, rid)
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {"kind": "reading", "reading_id": rid},
+                },
+                {
+                    "position": 2,
+                    "rank": 2,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "translation",
+                        "name": "BSB",
+                        "verse_range": "5:3",
+                    },
+                },
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    hide = client.post(
+        "/api/v1/sentences/mat-5-4/hidden-recipes",
+        json={"recipe_id": recipe_id},
+        headers={
+            **writable_headers,
+            "If-Match": str(ranked.json()["version"]),
+        },
+    )
+    assert hide.status_code == 200, hide.text
+    entries = hide.json()["entries"]
+    assert len(entries) == 1
+    assert entries[0]["position"] == 1
+    assert entries[0]["rank"] == 1
+    assert entries[0]["tied_with_above"] is False
+    assert entries[0]["candidate_ref"]["kind"] == "translation"
+    assert entries[0]["candidate_ref"]["name"] == "BSB"
+    assert _ranking_status(imported_db, "mat-5-4") == "ranked"
+
+    only_recipe_id = _recipe_id(imported_db, only)
+    only_ranked = _put_reading_ranking(
+        client, writable_headers, "mat-5-5", only
+    )
+    assert only_ranked.status_code == 200, only_ranked.text
+    assert _ranking_status(imported_db, "mat-5-5") == "ranked"
+    only_hide = client.post(
+        "/api/v1/sentences/mat-5-5/hidden-recipes",
+        json={"recipe_id": only_recipe_id},
+        headers={
+            **writable_headers,
+            "If-Match": str(only_ranked.json()["version"]),
+        },
+    )
+    assert only_hide.status_code == 200, only_hide.text
+    assert only_hide.json()["entries"] == []
+    assert _ranking_status(imported_db, "mat-5-5") == "partial"
+
+
+def test_put_ranking_forbids_card_fields_in_reading_request_ref(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rid = "20261217T102030Z-00000027"
+    _load_reading(
+        tmp_path / "readings",
+        imported_db,
+        capsys,
+        "mat-5-4",
+        reading_id=rid,
+    )
+    response = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": 1,
+                    "rank": 1,
+                    "tied_with_above": False,
+                    "candidate_ref": {
+                        "kind": "reading",
+                        "reading_id": rid,
+                        "english": "smuggled card text",
+                    },
+                }
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert response.status_code == 422, response.text
+    current = client.get("/api/v1/sentences/mat-5-4/ranking").json()
+    assert current["version"] == 0
+    assert current["entries"] == []

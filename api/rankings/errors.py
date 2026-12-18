@@ -88,6 +88,22 @@ class InvalidTieBreakWinnerError(DomainError):
         )
 
 
+class InvalidTieBreakTiedAgainstError(DomainError):
+    """A tie-break ``tied_against`` entry is not one of the tied entries."""
+
+    status_code = 422
+    code = "invalid_tie_break_tied_against"
+
+    def __init__(self, sentence_id: str) -> None:
+        super().__init__(
+            message=(
+                "tie-break tied_against entries must be one of the tied "
+                "entries"
+            ),
+            details={"sentence_id": sentence_id},
+        )
+
+
 class HiddenRecipeNotFoundError(DomainError):
     status_code = 404
     code = "hidden_recipe_not_found"
