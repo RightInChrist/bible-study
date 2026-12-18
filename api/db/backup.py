@@ -121,13 +121,15 @@ def has_dependent_work(conn: sqlite3.Connection) -> bool:
     """True when the DB holds work that cannot be rebuilt from fixtures.
 
     Dependent work is: candidates, a ranking, tie-breaks, hidden combos,
-    per-sentence generation run items, or non-``CHAPTER_BUNDLE`` snapshots.
+    hidden recipes, per-sentence generation run items, or non-``CHAPTER_BUNDLE``
+    snapshots.
     """
     queries: tuple[str, ...] = (
         "SELECT 1 FROM claude_candidates LIMIT 1",
         "SELECT 1 FROM rankings LIMIT 1",
         "SELECT 1 FROM tie_break_decisions LIMIT 1",
         "SELECT 1 FROM hidden_combos LIMIT 1",
+        "SELECT 1 FROM hidden_recipes LIMIT 1",
         "SELECT 1 FROM generation_run_items WHERE sentence_id IS NOT NULL LIMIT 1",
         "SELECT 1 FROM source_snapshots WHERE source_set_id != 'CHAPTER_BUNDLE' LIMIT 1",
     )

@@ -62,6 +62,7 @@ class SentenceDependents:
     ranking: DependentRanking | None = None
     tie_break_count: int = 0
     hidden_combo_count: int = 0
+    hidden_recipe_count: int = 0
     run_item_count: int = 0
     snapshot_count: int = 0
 
@@ -72,6 +73,7 @@ class SentenceDependents:
             or self.ranking is not None
             or self.tie_break_count
             or self.hidden_combo_count
+            or self.hidden_recipe_count
             or self.run_item_count
             or self.snapshot_count
         )
@@ -284,6 +286,12 @@ def _read_dependents(
     ).fetchall():
         hidden_combo_counts[str(row[0])] = int(row[1])
 
+    hidden_recipe_counts: dict[str, int] = {}
+    for row in conn.execute(
+        "SELECT sentence_id, COUNT(*) FROM hidden_recipes GROUP BY sentence_id"
+    ).fetchall():
+        hidden_recipe_counts[str(row[0])] = int(row[1])
+
     run_items_by_sentence: dict[str, set[tuple[str, int]]] = {}
     for row in conn.execute(
         "SELECT run_id, ordinal, sentence_id, candidate_id FROM generation_run_items"
@@ -314,8 +322,8 @@ def _read_dependents(
     sentence_ids = set(candidates_by_sentence) | set(ranking_status) | set(
         entry_counts
     ) | set(tie_break_counts) | set(hidden_combo_counts) | set(
-        run_items_by_sentence
-    ) | set(snapshot_counts)
+        hidden_recipe_counts
+    ) | set(run_items_by_sentence) | set(snapshot_counts)
     dependents: dict[str, SentenceDependents] = {}
     for sentence_id in sentence_ids:
         candidates = tuple(candidates_by_sentence.get(sentence_id, ()))
@@ -332,6 +340,7 @@ def _read_dependents(
             ranking=ranking,
             tie_break_count=tie_break_count,
             hidden_combo_count=int(hidden_combo_counts.get(sentence_id, 0)),
+            hidden_recipe_count=int(hidden_recipe_counts.get(sentence_id, 0)),
             run_item_count=len(run_items_by_sentence.get(sentence_id, set())),
             snapshot_count=int(snapshot_counts.get(sentence_id, 0)),
         )

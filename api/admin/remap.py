@@ -14,6 +14,8 @@ _TRUE_SENTENCE_TABLES: tuple[str, ...] = (
     "generation_run_items",
     "source_snapshots",
     "sentence_text_changes",
+    "readings",
+    "hidden_recipes",
 )
 
 
@@ -113,6 +115,45 @@ def deduplicate_hidden_combos(
             )
 
 
+def deduplicate_hidden_recipes(
+    conn: sqlite3.Connection,
+    remap: Mapping[str, str],
+    deleted_ids: Collection[str],
+) -> None:
+    """Merge hidden_recipes rows that land on one target, earliest hidden_at."""
+    rows = conn.execute(
+        """
+        SELECT sentence_id, recipe_id, hidden_at
+        FROM hidden_recipes
+        ORDER BY sentence_id, recipe_id
+        """
+    ).fetchall()
+    groups: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for row in rows:
+        old_id = str(row[0])
+        if old_id in deleted_ids:
+            continue
+        target = remap.get(old_id, old_id)
+        key = (target, str(row[1]))
+        groups.setdefault(key, []).append((str(row[2]), old_id))
+
+    for key, members in groups.items():
+        if len(members) <= 1:
+            continue
+        members.sort(key=lambda item: (item[0], item[1]))
+        winner_old_id = members[0][1]
+        for _hidden_at, old_id in members[1:]:
+            if old_id == winner_old_id and old_id == key[0]:
+                continue
+            conn.execute(
+                """
+                DELETE FROM hidden_recipes
+                WHERE sentence_id = ? AND recipe_id = ?
+                """,
+                (old_id, key[1]),
+            )
+
+
 def apply_remap(
     conn: sqlite3.Connection, remap: Mapping[str, str]
 ) -> None:
@@ -141,5 +182,6 @@ def apply_remap(
 __all__ = [
     "apply_remap",
     "deduplicate_hidden_combos",
+    "deduplicate_hidden_recipes",
     "find_remap_conflicts",
 ]

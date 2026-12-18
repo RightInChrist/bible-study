@@ -106,6 +106,7 @@ class SentenceDependentsModel(BaseModel):
     ranking: DependentRankingModel | None = None
     tie_break_count: int = 0
     hidden_combo_count: int = 0
+    hidden_recipe_count: int = 0
     run_item_count: int = 0
     snapshot_count: int = 0
 
@@ -265,6 +266,44 @@ class ReimportResponse(BaseModel):
     deleted: int = 0
     red_letter_effective_before: int = 0
     red_letter_effective_after: int = 0
+    readings_moved: int = 0
+    readings_placed: int = 0
+    readings_unmatched: int = 0
+    readings_rematched: int = 0
+
+
+class UnmatchedVerseRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_chapter: int
+    start_verse: int
+    end_chapter: int
+    end_verse: int
+
+
+class UnmatchedReadingMatchKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sentence_id: str
+    verse_range: UnmatchedVerseRange
+    text_sblgnt: str
+    fixture_version: str
+
+
+class UnmatchedReadingItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    recipe_id: str
+    english: str
+    generated_at: str
+    match_key: UnmatchedReadingMatchKey
+
+
+class UnmatchedReadingsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    readings: list[UnmatchedReadingItem] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
