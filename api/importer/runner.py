@@ -250,6 +250,16 @@ def _sync_red_letter_source_ranges(
         )
 
 
+def has_loaded_readings(conn: sqlite3.Connection) -> bool:
+    """True when the readings table exists and holds any row."""
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'readings'"
+    ).fetchone()
+    if table is None:
+        return False
+    return conn.execute("SELECT 1 FROM readings LIMIT 1").fetchone() is not None
+
+
 def _execute_many(conn: sqlite3.Connection, sql: str, rows: list[tuple[object, ...]]) -> None:
     if not rows:
         return
@@ -395,6 +405,15 @@ def import_fixtures(
     if conn is None:
         conn = open_connection(db_path)
     if owns_connection:
+        if has_loaded_readings(conn):
+            conn.close()
+            raise FixtureImportError(
+                code="readings_loaded",
+                message=(
+                    "readings are loaded; use re-import instead of the "
+                    "plain importer"
+                ),
+            )
         from api.db.backup import has_dependent_work
 
         if has_dependent_work(conn):

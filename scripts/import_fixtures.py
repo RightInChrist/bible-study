@@ -9,11 +9,15 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections import Counter
+from pathlib import Path
 
 from api.admin.reimport import run_reimport
 from api.admin.reimport_errors import OrphansDetectedError
 from api.admin.schemas import OrphanSummary
+from api.db.connection import open_connection
 from api.errors import DomainError
+from api.importer.errors import FixtureImportError
+from api.importer.runner import has_loaded_readings
 from api.logging import get_logger
 from api.settings import get_settings
 
@@ -53,8 +57,25 @@ def _print_orphan_summary(summary: OrphanSummary) -> None:
     print("resolve at /admin/orphans")
 
 
+def _readings_loaded(db_path: Path) -> bool:
+    if not db_path.is_file():
+        return False
+    conn = open_connection(db_path)
+    try:
+        return has_loaded_readings(conn)
+    finally:
+        conn.close()
+
+
 def main() -> int:
     settings = get_settings()
+    if _readings_loaded(settings.database_path_absolute):
+        print(
+            "readings_loaded: readings are loaded; use re-import instead of "
+            "the plain importer",
+            file=sys.stderr,
+        )
+        return 1
     try:
         result = asyncio.run(
             run_reimport(
@@ -75,6 +96,9 @@ def main() -> int:
                 "details": exc.details,
             },
         )
+        return 1
+    except FixtureImportError as exc:
+        print(f"{exc.code}: {exc.message}", file=sys.stderr)
         return 1
 
     _logger.info(
