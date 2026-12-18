@@ -1,0 +1,10 @@
+{
+  "effort": "high",
+  "harness": "claude-code",
+  "listener": "a Galilean villager",
+  "model": "deepseek-v4.1-flash",
+  "name": "villager-claude-code",
+  "prompt_id": "listener-villager-v1",
+  "prompt_sha256": "5fa56f8abf1ba0ad2da5128a86149dbf02519a06fe600ad69a84b0854b91d1d5",
+  "source_set_id": "BOTH_GREEK"
+}

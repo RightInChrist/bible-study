@@ -1,0 +1,10 @@
+{
+  "effort": "high",
+  "harness": "claude-code",
+  "listener": "a Pharisee there to judge him",
+  "model": "deepseek-v4.1-flash",
+  "name": "pharisee-claude-code",
+  "prompt_id": "listener-pharisee-v1",
+  "prompt_sha256": "d688254b3f903f59de6fec35c37766b59c9fca0821d0560ff332b93dfc6fa32f",
+  "source_set_id": "BOTH_GREEK"
+}
