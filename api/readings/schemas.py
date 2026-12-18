@@ -38,6 +38,7 @@ class SentenceReading(BaseModel):
     model_ran: str
     recipe: SentenceReadingRecipe
     legacy_candidate_id: int | None = None
+    legacy_candidate_present: bool
     hidden: bool = False
     match_state: MatchState
 

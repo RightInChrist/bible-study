@@ -40,6 +40,7 @@ function reading(overrides: Partial<SentenceReading> = {}): SentenceReading {
       prompt_id: "first-century-listener-v1",
     },
     legacy_candidate_id: null,
+    legacy_candidate_present: false,
     hidden: false,
     match_state: "matched",
     ...overrides,
@@ -165,10 +166,14 @@ describe("ComparePage", () => {
       "Μακάριοι οἱ πτωχοὶ τῷ πνεύματι.",
     );
     expect(
-      within(grid).getByRole("columnheader", { name: "a Galilean villager" }),
+      within(grid).getByRole("columnheader", {
+        name: "Imagined listener: a Galilean villager",
+      }),
     ).toBeInTheDocument();
     expect(
-      within(grid).getByRole("columnheader", { name: "a Pharisee" }),
+      within(grid).getByRole("columnheader", {
+        name: "Imagined listener: a Pharisee",
+      }),
     ).toBeInTheDocument();
     expect(
       within(grid).getByRole("columnheader", { name: "no listener" }),
@@ -287,7 +292,7 @@ describe("ComparePage", () => {
           listener: "a Galilean villager",
           prompt_id: "p",
         } }),
-        reading({ id: "legacy", legacy_candidate_id: 777, recipe: {
+        reading({ id: "legacy", legacy_candidate_id: 777, legacy_candidate_present: true, recipe: {
           id: "legacy-recipe",
           name: "legacy-recipe",
           harness: "opencode",
@@ -312,6 +317,125 @@ describe("ComparePage", () => {
     const legacy = screen.getByTestId("compare-reading-legacy");
     expect(within(legacy).queryByRole("link", { name: /rank this/i })).toBeNull();
     expect(within(legacy).getByText(/also a candidate/i)).toBeInTheDocument();
+  });
+
+  it("labels listener readings as imagined listener but not no-listener readings", async () => {
+    mockFetch(fixtureResponse());
+    renderCompare();
+    const grid = await screen.findByTestId("compare-grid");
+    const listenerCard = screen.getByTestId("compare-reading-r1");
+    expect(listenerCard).toHaveTextContent(
+      "Imagined listener: a Galilean villager",
+    );
+    expect(within(listenerCard).getByText("Heard as")).toBeInTheDocument();
+    expect(listenerCard).toHaveTextContent("heard as r1");
+    expect(
+      within(grid).getByRole("columnheader", {
+        name: "Imagined listener: a Galilean villager",
+      }),
+    ).toBeInTheDocument();
+
+    const noListenerCard = screen.getByTestId("compare-reading-r4");
+    expect(noListenerCard).not.toHaveTextContent(/Imagined listener/i);
+    expect(
+      within(grid).getByRole("columnheader", { name: "no listener" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows harness and model+effort on cards and distinguishes same-named recipes in the filter", async () => {
+    mockFetch(
+      baseResponse([
+        reading({
+          id: "same-a",
+          recipe: {
+            id: "same-recipe-a",
+            name: "same-name",
+            harness: "opencode",
+            model: "model-a",
+            effort: "high",
+            listener: "a Galilean villager",
+            prompt_id: "p",
+          },
+        }),
+        reading({
+          id: "same-b",
+          recipe: {
+            id: "same-recipe-b",
+            name: "same-name",
+            harness: "claude",
+            model: "model-a",
+            effort: "medium",
+            listener: "a Galilean villager",
+            prompt_id: "p",
+          },
+        }),
+      ]),
+    );
+    renderCompare();
+    const cardA = await screen.findByTestId("compare-reading-same-a");
+    const cardB = screen.getByTestId("compare-reading-same-b");
+    expect(within(cardA).getByText("opencode · model-a+high")).toBeInTheDocument();
+    expect(within(cardB).getByText("claude · model-a+medium")).toBeInTheDocument();
+
+    const checkboxA = screen.getByRole("checkbox", {
+      name: /same-name.*opencode.*model-a\+high/,
+    });
+    const checkboxB = screen.getByRole("checkbox", {
+      name: /same-name.*claude.*model-a\+medium/,
+    });
+    expect(checkboxA).not.toBe(checkboxB);
+    expect(checkboxA).toHaveAccessibleName(/same-name.*opencode.*model-a\+high/);
+    expect(checkboxB).toHaveAccessibleName(/same-name.*claude.*model-a\+medium/);
+  });
+
+  it("does not mark or withhold rank this when the legacy candidate row is gone", async () => {
+    mockFetch(
+      baseResponse([
+        reading({
+          id: "legacy-gone",
+          legacy_candidate_id: 777,
+          legacy_candidate_present: false,
+          recipe: {
+            id: "legacy-gone-recipe",
+            name: "legacy-gone-recipe",
+            harness: "opencode",
+            model: "model-a",
+            effort: "high",
+            listener: "a Galilean villager",
+            prompt_id: "p",
+          },
+        }),
+      ]),
+    );
+    renderCompare();
+    const card = await screen.findByTestId("compare-reading-legacy-gone");
+    expect(within(card).getByRole("link", { name: /rank this/i })).toHaveAttribute(
+      "href",
+      `/sentence/${SENTENCE_ID}/rank`,
+    );
+    expect(within(card).queryByText(/also a candidate/i)).toBeNull();
+  });
+
+  it("says marked words are not in the base reading when a base is chosen", async () => {
+    mockFetch(fixtureResponse());
+    const user = userEvent.setup();
+    renderCompare();
+    await screen.findByTestId("compare-grid");
+    expect(
+      screen.queryByText("Marked words are not in the base reading."),
+    ).toBeNull();
+
+    const r1 = screen.getByTestId("compare-reading-r1");
+    const baseButton = within(r1).getByRole("button", { name: /use as base/i });
+    await user.click(baseButton);
+    expect(
+      within(r1).getByText("Marked words are not in the base reading."),
+    ).toBeInTheDocument();
+
+    await user.click(baseButton);
+    expect(
+      screen.queryByText("Marked words are not in the base reading."),
+    ).toBeNull();
   });
 
   it("shows an empty state when the sentence has no readings", async () => {

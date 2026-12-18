@@ -487,6 +487,7 @@ export interface SentenceReading {
   model_ran: string;
   recipe: SentenceReadingRecipe;
   legacy_candidate_id?: number | null;
+  legacy_candidate_present: boolean;
   hidden: boolean;
   match_state: "matched" | "placed";
 }

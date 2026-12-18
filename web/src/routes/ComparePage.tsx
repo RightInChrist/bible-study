@@ -14,6 +14,10 @@ import type {
 } from "../api/types";
 import { AuthOnly } from "../components/AuthOnly";
 import { ChapterNav } from "../components/ChapterNav";
+import {
+  imaginedListenerText,
+  modelEffortText,
+} from "../components/rank/reading";
 import { diffWords } from "../lib/wordDiff";
 
 interface ParsedId {
@@ -163,6 +167,57 @@ function CompareView({ sentenceId, data }: CompareViewProps) {
     [data.readings, selectedRecipes, selectedModels, selectedListeners],
   );
 
+  const recipeDetails = useMemo(() => {
+    const details = new Map<string, SentenceReading["recipe"]>();
+    for (const reading of data.readings) {
+      details.set(reading.recipe.id, reading.recipe);
+    }
+    return details;
+  }, [data.readings]);
+
+  const recipeLabels = useMemo(() => {
+    const nameCounts = new Map<string, number>();
+    for (const recipe of data.recipes) {
+      nameCounts.set(recipe.name, (nameCounts.get(recipe.name) ?? 0) + 1);
+    }
+    const detailKey = (id: string, name: string): string | null => {
+      const detail = recipeDetails.get(id);
+      return detail
+        ? `${name}\u0000${detail.harness}\u0000${detail.model}\u0000${detail.effort}`
+        : null;
+    };
+    const detailCounts = new Map<string, number>();
+    for (const recipe of data.recipes) {
+      const key = detailKey(recipe.id, recipe.name);
+      if (key !== null) {
+        detailCounts.set(key, (detailCounts.get(key) ?? 0) + 1);
+      }
+    }
+    const labels = new Map<string, string>();
+    for (const recipe of data.recipes) {
+      if ((nameCounts.get(recipe.name) ?? 0) <= 1) {
+        labels.set(recipe.id, recipe.name);
+        continue;
+      }
+      const detail = recipeDetails.get(recipe.id);
+      if (!detail) {
+        labels.set(recipe.id, `${recipe.name} · ${recipe.id}`);
+        continue;
+      }
+      const base = `${recipe.name} · ${modelEffortText(
+        detail.harness,
+        detail.model,
+        detail.effort,
+      )}`;
+      const key = detailKey(recipe.id, recipe.name) ?? "";
+      labels.set(
+        recipe.id,
+        (detailCounts.get(key) ?? 0) > 1 ? `${base} · ${recipe.id}` : base,
+      );
+    }
+    return labels;
+  }, [data.recipes, recipeDetails]);
+
   const listeners = useMemo(() => {
     const present = data.listeners.filter((listener) =>
       visible.some((r) => (r.recipe.listener ?? "") === listener),
@@ -191,10 +246,10 @@ function CompareView({ sentenceId, data }: CompareViewProps) {
   return (
     <div className="compare-page__body">
       <div className="compare-filters" data-testid="compare-filters">
-        <fieldset>
+        <fieldset className="compare-filters__group">
           <legend>Recipe</legend>
           {data.recipes.map((recipe) => (
-            <label key={recipe.id}>
+            <label key={recipe.id} className="compare-filters__option">
               <input
                 type="checkbox"
                 checked={selectedRecipes.includes(recipe.id)}
@@ -202,14 +257,14 @@ function CompareView({ sentenceId, data }: CompareViewProps) {
                   setSelectedRecipes((prev) => toggleValue(prev, recipe.id))
                 }
               />
-              {recipe.name}
+              {recipeLabels.get(recipe.id) ?? recipe.name}
             </label>
           ))}
         </fieldset>
-        <fieldset>
+        <fieldset className="compare-filters__group">
           <legend>Model</legend>
           {data.models.map((model) => (
-            <label key={model}>
+            <label key={model} className="compare-filters__option">
               <input
                 type="checkbox"
                 checked={selectedModels.includes(model)}
@@ -221,10 +276,13 @@ function CompareView({ sentenceId, data }: CompareViewProps) {
             </label>
           ))}
         </fieldset>
-        <fieldset>
+        <fieldset className="compare-filters__group">
           <legend>Listener</legend>
           {data.listeners.map((listener) => (
-            <label key={listener === "" ? "__no_listener" : listener}>
+            <label
+              key={listener === "" ? "__no_listener" : listener}
+              className="compare-filters__option"
+            >
               <input
                 type="checkbox"
                 checked={selectedListeners.includes(listener)}
@@ -243,57 +301,59 @@ function CompareView({ sentenceId, data }: CompareViewProps) {
           No readings match these filters.
         </div>
       ) : (
-        <table className="compare-grid" data-testid="compare-grid">
-          <thead>
-            <tr>
-              <th scope="col">model \ listener</th>
-              {listeners.map((listener) => (
-                <th key={listener === "" ? "__no_listener" : listener} scope="col">
-                  {listener === "" ? "no listener" : listener}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {models.map((model) => (
-              <tr key={model}>
-                <th scope="row">{model}</th>
-                {listeners.map((listener) => {
-                  const cellReadings = visible.filter(
-                    (r) =>
-                      r.recipe.model === model &&
-                      (r.recipe.listener ?? "") === listener,
-                  );
-                  return (
-                    <td
-                      key={listener === "" ? "__no_listener" : listener}
-                      data-testid={`compare-cell:${model}:${listener}`}
-                    >
-                      {cellReadings.map((reading) => (
-                        <ReadingCard
-                          key={reading.id}
-                          sentenceId={sentenceId}
-                          reading={reading}
-                          diffBase={
-                            baseReading && baseReading.id !== reading.id
-                              ? baseReading.english
-                              : null
-                          }
-                          isBase={baseReading?.id === reading.id}
-                          onToggleBase={() =>
-                            setBaseId((prev) =>
-                              prev === reading.id ? null : reading.id,
-                            )
-                          }
-                        />
-                      ))}
-                    </td>
-                  );
-                })}
+        <div className="compare-grid-wrap">
+          <table className="compare-grid" data-testid="compare-grid">
+            <thead>
+              <tr>
+                <th scope="col">model \ listener</th>
+                {listeners.map((listener) => (
+                  <th key={listener === "" ? "__no_listener" : listener} scope="col">
+                    {imaginedListenerText(listener) ?? "no listener"}
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {models.map((model) => (
+                <tr key={model}>
+                  <th scope="row">{model}</th>
+                  {listeners.map((listener) => {
+                    const cellReadings = visible.filter(
+                      (r) =>
+                        r.recipe.model === model &&
+                        (r.recipe.listener ?? "") === listener,
+                    );
+                    return (
+                      <td
+                        key={listener === "" ? "__no_listener" : listener}
+                        data-testid={`compare-cell:${model}:${listener}`}
+                      >
+                        {cellReadings.map((reading) => (
+                          <ReadingCard
+                            key={reading.id}
+                            sentenceId={sentenceId}
+                            reading={reading}
+                            diffBase={
+                              baseReading && baseReading.id !== reading.id
+                                ? baseReading.english
+                                : null
+                            }
+                            isBase={baseReading?.id === reading.id}
+                            onToggleBase={() =>
+                              setBaseId((prev) =>
+                                prev === reading.id ? null : reading.id,
+                              )
+                            }
+                          />
+                        ))}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
@@ -317,18 +377,28 @@ function ReadingCard({
   const hasFoldout =
     (reading.grounds !== null && reading.grounds !== undefined) ||
     (reading.unsure !== null && reading.unsure !== undefined);
-  const canRank = !reading.hidden && reading.legacy_candidate_id == null;
+  const listenerLabel = imaginedListenerText(reading.recipe.listener);
+  const canRank = !reading.hidden && !reading.legacy_candidate_present;
   return (
     <div
       className="compare-reading"
       data-testid={`compare-reading-${reading.id}`}
     >
+      {listenerLabel ? (
+        <div
+          className="compare-reading__listener"
+          data-testid="compare-listener"
+        >
+          {listenerLabel}
+        </div>
+      ) : null}
       <div className="compare-reading__english">
         <ReadingEnglish text={reading.english} base={diffBase} />
       </div>
       {reading.heard_as ? (
         <div className="compare-reading__heard-as" data-testid="compare-heard-as">
-          {reading.heard_as}
+          <span className="compare-reading__heard-as-label">Heard as</span>{" "}
+          <span>{reading.heard_as}</span>
         </div>
       ) : null}
       {reading.flags.length > 0 ? (
@@ -359,6 +429,13 @@ function ReadingCard({
           ) : null}
         </details>
       ) : null}
+      <div className="compare-reading__model" data-testid="compare-reading-model">
+        {modelEffortText(
+          reading.recipe.harness,
+          reading.recipe.model,
+          reading.recipe.effort,
+        )}
+      </div>
       <div className="compare-reading__meta">
         <span className="compare-reading__recipe">{reading.recipe.name}</span>
         {" · "}
@@ -383,7 +460,7 @@ function ReadingCard({
           hidden on Rank
         </span>
       ) : null}
-      {reading.legacy_candidate_id != null ? (
+      {reading.legacy_candidate_present ? (
         <span className="compare-reading__mark" data-testid="compare-legacy-mark">
           also a candidate
         </span>
@@ -398,6 +475,14 @@ function ReadingCard({
         >
           use as base
         </button>
+        {isBase ? (
+          <span
+            className="compare-reading__base-note"
+            data-testid="compare-base-note"
+          >
+            Marked words are not in the base reading.
+          </span>
+        ) : null}
         {canRank ? (
           <Link
             to={`/sentence/${sentenceId}/rank`}

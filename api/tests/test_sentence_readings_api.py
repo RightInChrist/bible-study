@@ -84,6 +84,7 @@ def test_matched_reading_carries_recipe_and_body_fields(
     assert reading["model_ran"] == "deepseek-v4.1-flash"
     assert reading["hidden"] is False
     assert reading["legacy_candidate_id"] is None
+    assert reading["legacy_candidate_present"] is False
     assert reading["match_state"] == "matched"
     recipe = reading["recipe"]
     assert recipe["id"] == _recipe_id(imported_db, rid)
@@ -133,6 +134,36 @@ def test_reading_with_legacy_candidate_is_returned_with_its_id(
     body = _readings(client)
     reading = _by_id(body)[rid]
     assert reading["legacy_candidate_id"] == 777
+    assert reading["legacy_candidate_present"] is True
+
+
+def test_legacy_candidate_present_is_false_when_the_candidate_row_is_gone(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rid = "20261217T102030Z-10000009"
+    seed_candidate(imported_db, sentence_id="mat-5-4", candidate_id=778)
+    _load_reading(
+        tmp_path / "readings",
+        imported_db,
+        capsys,
+        "mat-5-4",
+        reading_id=rid,
+        legacy_candidate_id=778,
+    )
+    conn = sqlite3.connect(imported_db)
+    try:
+        conn.execute("DELETE FROM claude_candidates WHERE candidate_id = 778")
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = _readings(client)
+    reading = _by_id(body)[rid]
+    assert reading["legacy_candidate_id"] == 778
+    assert reading["legacy_candidate_present"] is False
 
 
 def test_hidden_recipe_reading_is_returned_marked_hidden(

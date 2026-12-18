@@ -80,7 +80,7 @@ def _flags(body: dict[str, Any]) -> list[str]:
     return out
 
 
-def _reading(row: sqlite3.Row, sentence_id: str) -> SentenceReading:
+def _reading(row: sqlite3.Row) -> SentenceReading:
     body = _parse_body(str(row["body_json"]))
     listener = row["listener"]
     prompt_id = row["prompt_id"]
@@ -107,6 +107,7 @@ def _reading(row: sqlite3.Row, sentence_id: str) -> SentenceReading:
             if row["legacy_candidate_id"] is not None
             else None
         ),
+        legacy_candidate_present=bool(row["legacy_candidate_present"]),
         hidden=bool(row["hidden"]),
         match_state=(
             "placed" if str(row["match_state"]) == "placed" else "matched"
@@ -124,11 +125,15 @@ def get_sentence_readings(
     sentence = _fetch_sentence(conn, sentence_id)
     rows = conn.execute(
         """
-        SELECT r.id, r.sentence_id, r.recipe_id, r.english, r.body_json,
+        SELECT r.id, r.recipe_id, r.english, r.body_json,
                r.generated_at, r.model_ran, r.legacy_candidate_id,
                r.match_state,
                rc.name AS recipe_name, rc.harness, rc.model, rc.effort,
                rc.listener, rc.prompt_id,
+               EXISTS (
+                 SELECT 1 FROM claude_candidates cc
+                 WHERE cc.candidate_id = r.legacy_candidate_id
+               ) AS legacy_candidate_present,
                CASE WHEN hr.recipe_id IS NOT NULL THEN 1 ELSE 0 END AS hidden
         FROM readings r
         JOIN recipes rc ON rc.id = r.recipe_id
@@ -142,7 +147,7 @@ def get_sentence_readings(
         """,
         (sentence_id,),
     ).fetchall()
-    readings = [_reading(row, sentence_id) for row in rows]
+    readings = [_reading(row) for row in rows]
 
     recipes = sorted(
         {
