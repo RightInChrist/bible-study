@@ -23,7 +23,7 @@ single PUT body.
 """
 from __future__ import annotations
 
-from typing import Annotated, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -36,7 +36,7 @@ from api.runs.schemas import CandidateResponse
 # (SBLGNT / Byzantine) — the rank-page treats them all as named-source
 # cards. ``claude`` is a Claude-generated candidate referenced by
 # ``candidate_id``.
-CandidateKind = Literal["translation", "claude"]
+CandidateKind = Literal["translation", "claude", "reading"]
 
 TranslationName = Literal["SBLGNT", "BYZ", "BSB", "BLB", "WEB"]
 
@@ -62,8 +62,66 @@ class ClaudeCandidateRef(BaseModel):
     candidate_id: int
 
 
+class ReadingRecipeInfo(BaseModel):
+    """The recipe fields a reading is labelled with wherever it appears."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str
+    harness: str
+    model: str
+    effort: str
+    listener: str | None = None
+
+
+class ReadingCandidateRef(BaseModel):
+    """Request variant for a loaded reading: only the reading id."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    reading_id: str
+
+
+class ReadingCandidateResponseRef(BaseModel):
+    """Response variant for a loaded reading, with its card fields.
+
+    Responses carry the same fields as :class:`ReadingCandidateCard`
+    (recipe, English, body, provenance) so a ranked reading can be
+    rendered without another lookup.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    reading_id: str
+    id: str | None = None
+    sentence_id: str | None = None
+    recipe: ReadingRecipeInfo | None = None
+    recipe_id: str | None = None
+    recipe_name: str | None = None
+    harness: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    listener: str | None = None
+    english: str | None = None
+    body: dict[str, Any] | None = None
+    generated_at: str | None = None
+    model_ran: str | None = None
+
+
 CandidateRef = Annotated[
-    Union[TranslationCandidateRef, ClaudeCandidateRef],
+    Union[TranslationCandidateRef, ClaudeCandidateRef, ReadingCandidateRef],
+    Field(discriminator="kind"),
+]
+
+CandidateResponseRef = Annotated[
+    Union[
+        TranslationCandidateRef,
+        ClaudeCandidateRef,
+        ReadingCandidateResponseRef,
+    ],
     Field(discriminator="kind"),
 ]
 
@@ -78,6 +136,17 @@ class RankingEntry(BaseModel):
     only in v1 (multi-card tie groups via consecutive ``tied_with_above``
     flags); a richer tie-group shape is a polish slice.
     """
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int = Field(ge=1)
+    rank: int = Field(ge=1)
+    tied_with_above: bool = False
+    candidate_ref: CandidateResponseRef
+
+
+class RankingEntryRequest(BaseModel):
+    """One ranked card as submitted on ``PUT .../ranking``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -130,8 +199,30 @@ class ClaudeCandidateCard(BaseModel):
     candidate: CandidateResponse
 
 
+class ReadingCandidateCard(BaseModel):
+    """A loaded reading as an available rankable card."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    id: str
+    reading_id: str
+    sentence_id: str
+    recipe: ReadingRecipeInfo
+    recipe_id: str
+    recipe_name: str
+    harness: str
+    model: str
+    effort: str
+    listener: str | None = None
+    english: str
+    body: dict[str, Any]
+    generated_at: str
+    model_ran: str
+
+
 AvailableCandidate = Annotated[
-    Union[TranslationCandidateCard, ClaudeCandidateCard],
+    Union[TranslationCandidateCard, ClaudeCandidateCard, ReadingCandidateCard],
     Field(discriminator="kind"),
 ]
 
@@ -163,6 +254,7 @@ class RankingResponse(BaseModel):
         ),
     )
     hidden_combos: list[HiddenComboResponse] = Field(default_factory=list)
+    hidden_recipes: list["HiddenRecipeResponse"] = Field(default_factory=list)
 
 
 class RankingWriteRequest(BaseModel):
@@ -175,8 +267,26 @@ class RankingWriteRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    entries: list[RankingEntry] = Field(default_factory=list)
+    entries: list[RankingEntryRequest] = Field(default_factory=list)
     notes: str | None = None
+
+
+class HiddenRecipeResponse(BaseModel):
+    """One row from ``hidden_recipes``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sentence_id: str
+    recipe_id: str
+    hidden_at: str
+
+
+class HideRecipeRequest(BaseModel):
+    """Request body for ``POST /api/v1/sentences/{id}/hidden-recipes``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipe_id: str
 
 
 class HideComboRequest(BaseModel):
@@ -211,7 +321,7 @@ class TieBreakResponse(BaseModel):
 
     sentence_id: str
     resolved_at: str
-    winner: CandidateRef
-    tied_against: list[CandidateRef] = Field(default_factory=list)
+    winner: CandidateResponseRef
+    tied_against: list[CandidateResponseRef] = Field(default_factory=list)
     reason: str
     version: int = Field(ge=1)

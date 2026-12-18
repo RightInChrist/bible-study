@@ -51,15 +51,18 @@ from api.gsv.schemas import (
     GsvGreekChange,
     GsvPerChapterCoverage,
     GsvProvenance,
+    GsvReadingProvenance,
     GsvSentence,
     GsvTieBrokenProvenance,
     GsvTieProvenance,
     GsvTranslationProvenance,
     GsvUnrankedProvenance,
+    ReadingWinner,
     SentenceTextChangeKind,
     SingleWinner,
     TranslationWinner,
 )
+from api.rankings.schemas import ReadingRecipeInfo
 from api.red_letter.effective import effective_red_letter_set
 
 
@@ -264,6 +267,72 @@ def _candidate_sources_seen(cand: sqlite3.Row | None) -> list[str]:
     return sources_seen_from_json(payload_json)
 
 
+def _reading_row(
+    conn: sqlite3.Connection, reading_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT r.id, r.recipe_id, r.english, r.generated_at, r.model_ran,
+               rc.name AS recipe_name, rc.harness, rc.model, rc.effort,
+               rc.listener
+        FROM readings r
+        JOIN recipes rc ON rc.id = r.recipe_id
+        WHERE r.id = ?
+        """,
+        (reading_id,),
+    ).fetchone()
+
+
+def _reading_winner(row: sqlite3.Row) -> ReadingWinner:
+    recipe = ReadingRecipeInfo(
+        id=str(row["recipe_id"]),
+        name=str(row["recipe_name"]),
+        harness=str(row["harness"]),
+        model=str(row["model"]),
+        effort=str(row["effort"]),
+        listener=row["listener"],
+    )
+    return ReadingWinner(
+        reading_id=str(row["id"]),
+        recipe=recipe,
+        recipe_id=str(row["recipe_id"]),
+        recipe_name=str(row["recipe_name"]),
+        harness=str(row["harness"]),
+        model=str(row["model"]),
+        effort=str(row["effort"]),
+        listener=row["listener"],
+        model_ran=str(row["model_ran"]),
+        generated_at=str(row["generated_at"]),
+    )
+
+
+def _empty_reading_winner(reading_id: str) -> ReadingWinner:
+    recipe = ReadingRecipeInfo(
+        id="", name="", harness="", model="", effort="", listener=None
+    )
+    return ReadingWinner(
+        reading_id=reading_id,
+        recipe=recipe,
+        recipe_id="",
+        recipe_name="",
+        harness="",
+        model="",
+        effort="",
+        listener=None,
+        model_ran="",
+        generated_at="",
+    )
+
+
+def _reading_rule_winner(
+    conn: sqlite3.Connection, reading_id: str
+) -> ReadingWinner:
+    row = _reading_row(conn, reading_id)
+    if row is None:
+        return _empty_reading_winner(reading_id)
+    return _reading_winner(row)
+
+
 def _english_from_candidate_text(candidate_text: str) -> str:
     """Extract the English string from a candidate's ``candidate_text``.
 
@@ -297,7 +366,8 @@ def _entries_at_top_rank(
         conn.execute(
             """
             SELECT position, rank, candidate_kind,
-                   translation_name, translation_verse_range, claude_candidate_id
+                   translation_name, translation_verse_range,
+                   claude_candidate_id, reading_id
             FROM ranking_entries
             WHERE sentence_id=? AND rank = (
                 SELECT MIN(rank) FROM ranking_entries WHERE sentence_id=?
@@ -315,6 +385,8 @@ def _row_to_winner(row: sqlite3.Row, conn: sqlite3.Connection) -> SingleWinner:
             name=row["translation_name"],
             verse_range=row["translation_verse_range"] or "",
         )
+    if row["candidate_kind"] == "reading":
+        return _reading_rule_winner(conn, str(row["reading_id"]))
     cand = _claude_candidate_row(conn, int(row["claude_candidate_id"]))
     if cand is None:
         # FK invariants make this impossible at runtime; defensive fallback
@@ -340,6 +412,8 @@ def _row_to_winner(row: sqlite3.Row, conn: sqlite3.Connection) -> SingleWinner:
 def _winner_signature(winner: SingleWinner) -> tuple[str, ...]:
     if isinstance(winner, TranslationWinner):
         return ("translation", winner.name, winner.verse_range)
+    if isinstance(winner, ReadingWinner):
+        return ("reading", winner.reading_id)
     return ("claude", str(winner.candidate_id))
 
 
@@ -354,13 +428,25 @@ def _latest_tie_break(
         """
         SELECT resolved_at, winner_kind,
                winner_translation_name, winner_translation_verse_range,
-               winner_claude_candidate_id, tied_against_json
+               winner_claude_candidate_id, winner_reading_id,
+               tied_against_json
         FROM tie_break_decisions
         WHERE sentence_id=?
         ORDER BY resolved_at DESC LIMIT 1
         """,
         (sentence_id,),
     ).fetchone()
+
+
+def _applicable_tie_break_winner(
+    conn: sqlite3.Connection,
+    tb_row: sqlite3.Row,
+    winners: list[SingleWinner],
+) -> SingleWinner | None:
+    tb_winner = _tie_break_winner(tb_row, conn)
+    if _winner_signature(tb_winner) not in _signature_set(winners):
+        return None
+    return tb_winner
 
 
 def _tie_break_winner(
@@ -371,6 +457,8 @@ def _tie_break_winner(
             name=row["winner_translation_name"],
             verse_range=row["winner_translation_verse_range"] or "",
         )
+    if row["winner_kind"] == "reading":
+        return _reading_rule_winner(conn, str(row["winner_reading_id"]))
     cand = _claude_candidate_row(conn, int(row["winner_claude_candidate_id"]))
     if cand is None:
         return ClaudeWinner(
@@ -438,6 +526,10 @@ def _tied_against_from_json(
                             sources_seen=_candidate_sources_seen(cand),
                         )
                     )
+        elif kind == "reading":
+            reading_id = entry.get("reading_id")
+            if isinstance(reading_id, str):
+                out.append(_reading_rule_winner(conn, reading_id))
     return out
 
 
@@ -462,6 +554,9 @@ def _resolve_text(
         return _english_text_for_range(
             conn, winner.name, start_chapter, start_verse, end_chapter, end_verse
         )
+    if isinstance(winner, ReadingWinner):
+        row = _reading_row(conn, winner.reading_id)
+        return str(row["english"]) if row is not None else ""
     cand = _claude_candidate_row(conn, winner.candidate_id)
     if cand is None:
         return ""
@@ -470,10 +565,23 @@ def _resolve_text(
 
 def _winner_to_provenance(
     winner: SingleWinner,
-) -> GsvTranslationProvenance | GsvClaudeProvenance:
+) -> GsvTranslationProvenance | GsvClaudeProvenance | GsvReadingProvenance:
     if isinstance(winner, TranslationWinner):
         return GsvTranslationProvenance(
             name=winner.name, verse_range=winner.verse_range
+        )
+    if isinstance(winner, ReadingWinner):
+        return GsvReadingProvenance(
+            reading_id=winner.reading_id,
+            recipe=winner.recipe,
+            recipe_id=winner.recipe_id,
+            recipe_name=winner.recipe_name,
+            harness=winner.harness,
+            model=winner.model,
+            effort=winner.effort,
+            listener=winner.listener,
+            model_ran=winner.model_ran,
+            generated_at=winner.generated_at,
         )
     return GsvClaudeProvenance(
         candidate_id=winner.candidate_id,
@@ -610,26 +718,27 @@ def _resolve_sentence(
         # multiple winners at top rank — check for tie-break decision
         tb_row = _latest_tie_break(conn, sentence_id)
         if tb_row is not None:
-            tb_winner = _tie_break_winner(tb_row, conn)
-            tied_against = _tied_against_from_json(
-                tb_row["tied_against_json"], conn
-            )
-            text = _resolve_text(
-                tb_winner, conn,
-                start_chapter=start_chapter, start_verse=start_verse,
-                end_chapter=end_chapter, end_verse=end_verse,
-                sblgnt_text=sblgnt_text,
-            )
-            return (
-                GsvTieBrokenProvenance(
-                    winner=tb_winner,
-                    tied_against=tied_against,
-                    resolved_at=tb_row["resolved_at"],
-                ),
-                text,
-                True,
-                False,
-            )
+            tb_winner = _applicable_tie_break_winner(conn, tb_row, winners)
+            if tb_winner is not None:
+                tied_against = _tied_against_from_json(
+                    tb_row["tied_against_json"], conn
+                )
+                text = _resolve_text(
+                    tb_winner, conn,
+                    start_chapter=start_chapter, start_verse=start_verse,
+                    end_chapter=end_chapter, end_verse=end_verse,
+                    sblgnt_text=sblgnt_text,
+                )
+                return (
+                    GsvTieBrokenProvenance(
+                        winner=tb_winner,
+                        tied_against=tied_against,
+                        resolved_at=tb_row["resolved_at"],
+                    ),
+                    text,
+                    True,
+                    False,
+                )
         return (
             GsvTieProvenance(entries=winners),
             "",
@@ -698,8 +807,12 @@ def compute_coverage(conn: sqlite3.Connection) -> GsvCoverageResponse:
             if len(top_entries) == 1:
                 chapter_ranked += 1
                 continue
+            winners = [_row_to_winner(r, conn) for r in top_entries]
             tb = _latest_tie_break(conn, sid)
-            if tb is not None:
+            if (
+                tb is not None
+                and _applicable_tie_break_winner(conn, tb, winners) is not None
+            ):
                 chapter_ranked += 1
             else:
                 chapter_ties += 1
@@ -827,6 +940,15 @@ def _greek_changes_note(changes: list[GsvGreekChange]) -> str:
     return "; ".join(parts)
 
 
+def _reading_provenance_note(winner: ReadingWinner) -> str:
+    listener = f" / listener: {winner.listener}" if winner.listener else ""
+    return (
+        f"reading {winner.reading_id} / recipe {winner.recipe_name} / "
+        f"{winner.harness} / {winner.model} / {winner.effort}{listener} / "
+        f"model ran {winner.model_ran} / {winner.generated_at}"
+    )
+
+
 def _provenance_footnote(provenance: GsvProvenance) -> str:
     kind = provenance.kind  # type: ignore[attr-defined]
     if kind == "translation":
@@ -839,10 +961,14 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
             f"[{_sources_seen_note(provenance.sources_seen)}] / "  # type: ignore[attr-defined]
             f"{provenance.generated_at}"  # type: ignore[attr-defined]
         )
+    elif kind == "reading":
+        base = _reading_provenance_note(provenance)  # type: ignore[arg-type]
     elif kind == "tie-broken":
         winner = provenance.winner  # type: ignore[attr-defined]
         if isinstance(winner, TranslationWinner):
             inner = f"{winner.name} / {winner.verse_range}"
+        elif isinstance(winner, ReadingWinner):
+            inner = _reading_provenance_note(winner)
         else:
             inner = (
                 f"claude / {winner.model} / {winner.style_prompt_version} / "
@@ -858,6 +984,8 @@ def _provenance_footnote(provenance: GsvProvenance) -> str:
         for entry in provenance.entries:  # type: ignore[attr-defined]
             if isinstance(entry, TranslationWinner):
                 names.append(f"{entry.name}@{entry.verse_range}")
+            elif isinstance(entry, ReadingWinner):
+                names.append(f"reading#{entry.reading_id}")
             else:
                 names.append(
                     f"claude#{entry.candidate_id} "

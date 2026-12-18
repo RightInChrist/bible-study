@@ -16,25 +16,37 @@ tab cannot silently land on a stale rank list in another.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Union
 
 from api.claude.sources_seen import sources_seen_from_json
 from api.errors import SentenceNotFoundError
 from api.rankings.errors import (
     HiddenComboNotFoundError,
+    HiddenRecipeNotFoundError,
+    InvalidReadingReferenceError,
+    InvalidTieBreakTiedAgainstError,
+    InvalidTieBreakWinnerError,
     StaleRankingVersionError,
 )
 from api.rankings.schemas import (
     AvailableCandidate,
     CandidateRef,
+    CandidateResponseRef,
     ClaudeCandidateCard,
     ClaudeCandidateRef,
     HiddenComboResponse,
+    HiddenRecipeResponse,
     RankingEntry,
+    RankingEntryRequest,
     RankingResponse,
     RankingWriteRequest,
+    ReadingCandidateCard,
+    ReadingCandidateRef,
+    ReadingCandidateResponseRef,
+    ReadingRecipeInfo,
     TieBreakRequest,
     TieBreakResponse,
     TranslationCandidateCard,
@@ -44,6 +56,9 @@ from api.runs.schemas import CandidateResponse
 
 
 _TRANSLATION_NAMES: tuple[str, ...] = ("BSB", "BLB", "WEB")
+
+AnyCandidateRef = Union[CandidateRef, CandidateResponseRef]
+AnyRankingEntry = Union[RankingEntry, RankingEntryRequest]
 
 
 def _utc_now() -> str:
@@ -56,6 +71,108 @@ def _verse_range_label(start_chapter: int, start_verse: int, end_chapter: int, e
     if start_chapter == end_chapter:
         return f"{start_chapter}:{start_verse}-{end_verse}"
     return f"{start_chapter}:{start_verse}-{end_chapter}:{end_verse}"
+
+
+_SELECT_READING = """
+SELECT r.id, r.sentence_id, r.recipe_id, r.english, r.body_json,
+       r.generated_at, r.model_ran, r.legacy_candidate_id, r.match_state,
+       rc.name AS recipe_name, rc.harness, rc.model, rc.effort, rc.listener
+FROM readings r
+JOIN recipes rc ON rc.id = r.recipe_id
+"""
+
+
+def _parse_body(body_json: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(body_json)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _reading_recipe(row: sqlite3.Row) -> ReadingRecipeInfo:
+    return ReadingRecipeInfo(
+        id=str(row["recipe_id"]),
+        name=str(row["recipe_name"]),
+        harness=str(row["harness"]),
+        model=str(row["model"]),
+        effort=str(row["effort"]),
+        listener=row["listener"],
+    )
+
+
+def _reading_card(row: sqlite3.Row) -> ReadingCandidateCard:
+    return ReadingCandidateCard(
+        id=str(row["id"]),
+        reading_id=str(row["id"]),
+        sentence_id=str(row["sentence_id"]),
+        recipe=_reading_recipe(row),
+        recipe_id=str(row["recipe_id"]),
+        recipe_name=str(row["recipe_name"]),
+        harness=str(row["harness"]),
+        model=str(row["model"]),
+        effort=str(row["effort"]),
+        listener=row["listener"],
+        english=str(row["english"]),
+        body=_parse_body(str(row["body_json"])),
+        generated_at=str(row["generated_at"]),
+        model_ran=str(row["model_ran"]),
+    )
+
+
+def _reading_ref(row: sqlite3.Row) -> ReadingCandidateResponseRef:
+    return ReadingCandidateResponseRef(
+        reading_id=str(row["id"]),
+        id=str(row["id"]),
+        sentence_id=str(row["sentence_id"]) if row["sentence_id"] is not None else None,
+        recipe=_reading_recipe(row),
+        recipe_id=str(row["recipe_id"]),
+        recipe_name=str(row["recipe_name"]),
+        harness=str(row["harness"]),
+        model=str(row["model"]),
+        effort=str(row["effort"]),
+        listener=row["listener"],
+        english=str(row["english"]),
+        body=_parse_body(str(row["body_json"])),
+        generated_at=str(row["generated_at"]),
+        model_ran=str(row["model_ran"]),
+    )
+
+
+def _validate_reading_for_sentence(
+    conn: sqlite3.Connection, sentence_id: str, reading_id: str
+) -> sqlite3.Row:
+    row = conn.execute(
+        _SELECT_READING + " WHERE r.id = ?", (reading_id,)
+    ).fetchone()
+    if row is None:
+        raise InvalidReadingReferenceError(reading_id, "reading does not exist")
+    if (
+        row["sentence_id"] != sentence_id
+        or str(row["match_state"]) not in ("matched", "placed")
+    ):
+        raise InvalidReadingReferenceError(
+            reading_id, f"reading is not on sentence {sentence_id!r}"
+        )
+    hidden = conn.execute(
+        "SELECT 1 FROM hidden_recipes WHERE sentence_id = ? AND recipe_id = ?",
+        (sentence_id, str(row["recipe_id"])),
+    ).fetchone()
+    if hidden is not None:
+        raise InvalidReadingReferenceError(
+            reading_id, "its recipe is hidden on this sentence"
+        )
+    legacy = row["legacy_candidate_id"]
+    if legacy is not None:
+        candidate = conn.execute(
+            "SELECT 1 FROM claude_candidates WHERE candidate_id = ?",
+            (int(legacy),),
+        ).fetchone()
+        if candidate is not None:
+            raise InvalidReadingReferenceError(
+                reading_id, "it is shadowed by its legacy candidate"
+            )
+    return row
 
 
 def _fetch_sentence(conn: sqlite3.Connection, sentence_id: str) -> sqlite3.Row:
@@ -84,7 +201,7 @@ def _entries_for_sentence(
         """
         SELECT position, rank, tied_with_above,
                candidate_kind, translation_name, translation_verse_range,
-               claude_candidate_id
+               claude_candidate_id, reading_id
         FROM ranking_entries
         WHERE sentence_id = ?
         ORDER BY position ASC
@@ -94,12 +211,21 @@ def _entries_for_sentence(
     out: list[RankingEntry] = []
     for row in rows:
         if row["candidate_kind"] == "translation":
-            ref: CandidateRef = TranslationCandidateRef(
+            ref: CandidateResponseRef = TranslationCandidateRef(
                 name=row["translation_name"],
                 verse_range=row["translation_verse_range"] or "",
             )
-        else:
+        elif row["candidate_kind"] == "claude":
             ref = ClaudeCandidateRef(candidate_id=int(row["claude_candidate_id"]))
+        else:
+            reading_id = str(row["reading_id"])
+            reading_row = conn.execute(
+                _SELECT_READING + " WHERE r.id = ?", (reading_id,)
+            ).fetchone()
+            if reading_row is None:
+                ref = ReadingCandidateResponseRef(reading_id=reading_id)
+            else:
+                ref = _reading_ref(reading_row)
         out.append(
             RankingEntry(
                 position=int(row["position"]),
@@ -142,6 +268,28 @@ def _fetch_hidden_combos(
             model=row["model"],
             hidden_at=row["hidden_at"],
             version=int(row["version"]),
+        )
+        for row in rows
+    ]
+
+
+def _fetch_hidden_recipes(
+    conn: sqlite3.Connection, sentence_id: str
+) -> list[HiddenRecipeResponse]:
+    rows = conn.execute(
+        """
+        SELECT sentence_id, recipe_id, hidden_at
+        FROM hidden_recipes
+        WHERE sentence_id = ?
+        ORDER BY hidden_at DESC, recipe_id ASC
+        """,
+        (sentence_id,),
+    ).fetchall()
+    return [
+        HiddenRecipeResponse(
+            sentence_id=str(row["sentence_id"]),
+            recipe_id=str(row["recipe_id"]),
+            hidden_at=str(row["hidden_at"]),
         )
         for row in rows
     ]
@@ -277,6 +425,30 @@ def _build_available_candidates(
         )
         out.append(ClaudeCandidateCard(candidate=candidate))
 
+    reading_rows = conn.execute(
+        _SELECT_READING
+        + """
+        WHERE r.sentence_id = ?
+          AND r.match_state IN ('matched', 'placed')
+          AND (
+            r.legacy_candidate_id IS NULL
+            OR NOT EXISTS (
+              SELECT 1 FROM claude_candidates cc
+              WHERE cc.candidate_id = r.legacy_candidate_id
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM hidden_recipes hr
+            WHERE hr.sentence_id = r.sentence_id
+              AND hr.recipe_id = r.recipe_id
+          )
+        ORDER BY r.generated_at DESC, r.id DESC
+        """,
+        (sentence_id,),
+    ).fetchall()
+    for row in reading_rows:
+        out.append(_reading_card(row))
+
     return out
 
 
@@ -293,6 +465,7 @@ def get_ranking(conn: sqlite3.Connection, sentence_id: str) -> RankingResponse:
         entries = _entries_for_sentence(conn, sentence_id)
     available = _build_available_candidates(conn, sentence_row)
     hidden = _fetch_hidden_combos(conn, sentence_id)
+    hidden_recipes = _fetch_hidden_recipes(conn, sentence_id)
     return RankingResponse(
         sentence_id=sentence_id,
         version=version,
@@ -300,6 +473,7 @@ def get_ranking(conn: sqlite3.Connection, sentence_id: str) -> RankingResponse:
         entries=entries,
         available_candidates=available,
         hidden_combos=hidden,
+        hidden_recipes=hidden_recipes,
     )
 
 
@@ -323,7 +497,7 @@ def _serialize_current_state(
     }
 
 
-def _compute_status(entries: list[RankingEntry]) -> str:
+def _compute_status(entries: list[AnyRankingEntry]) -> str:
     """PLAN §rankings table 'status' derivation.
 
     v1 simplification: any saved row with at least one rank-1 entry is
@@ -335,7 +509,89 @@ def _compute_status(entries: list[RankingEntry]) -> str:
     return "partial"
 
 
-def _normalize_ranks(entries: list[RankingEntry]) -> list[RankingEntry]:
+def _candidate_ref_key(ref: AnyCandidateRef) -> tuple[str, ...]:
+    if isinstance(ref, TranslationCandidateRef):
+        return ("translation", ref.name, ref.verse_range)
+    if isinstance(ref, ClaudeCandidateRef):
+        return ("claude", str(ref.candidate_id))
+    return ("reading", ref.reading_id)
+
+
+def _row_candidate_key(row: sqlite3.Row) -> tuple[str, ...]:
+    kind = str(row["candidate_kind"])
+    if kind == "translation":
+        return (
+            "translation",
+            str(row["translation_name"]),
+            str(row["translation_verse_range"] or ""),
+        )
+    if kind == "claude":
+        return ("claude", str(int(row["claude_candidate_id"])))
+    return ("reading", str(row["reading_id"]))
+
+
+def _top_rank_entry_keys(
+    conn: sqlite3.Connection, sentence_id: str
+) -> set[tuple[str, ...]] | None:
+    rows = conn.execute(
+        """
+        SELECT candidate_kind, translation_name, translation_verse_range,
+               claude_candidate_id, reading_id
+        FROM ranking_entries
+        WHERE sentence_id = ? AND rank = (
+            SELECT MIN(rank) FROM ranking_entries WHERE sentence_id = ?
+        )
+        """,
+        (sentence_id, sentence_id),
+    ).fetchall()
+    if not rows:
+        return None
+    return {_row_candidate_key(row) for row in rows}
+
+
+def _validate_tie_break_winner(
+    conn: sqlite3.Connection, sentence_id: str, winner: CandidateRef
+) -> None:
+    keys = _top_rank_entry_keys(conn, sentence_id)
+    if keys is None:
+        return
+    if _candidate_ref_key(winner) not in keys:
+        raise InvalidTieBreakWinnerError(sentence_id)
+
+
+def _validate_tie_break_tied_against(
+    conn: sqlite3.Connection,
+    sentence_id: str,
+    tied_against: list[CandidateRef],
+) -> None:
+    # A reading reference is checked even when nothing is ranked yet: a
+    # stored reference to a reading that is not on this sentence would
+    # block every later re-import.
+    for tied in tied_against:
+        if isinstance(tied, ReadingCandidateRef):
+            _validate_reading_for_sentence(conn, sentence_id, tied.reading_id)
+    keys = _top_rank_entry_keys(conn, sentence_id)
+    if keys is None:
+        return
+    for tied in tied_against:
+        if _candidate_ref_key(tied) not in keys:
+            raise InvalidTieBreakTiedAgainstError(sentence_id)
+
+
+def _response_ref_for_request_ref(
+    conn: sqlite3.Connection, ref: CandidateRef
+) -> CandidateResponseRef:
+    if isinstance(ref, ReadingCandidateRef):
+        row = conn.execute(
+            _SELECT_READING + " WHERE r.id = ?", (ref.reading_id,)
+        ).fetchone()
+        if row is None:
+            return ReadingCandidateResponseRef(reading_id=ref.reading_id)
+        return _reading_ref(row)
+    return ref
+
+
+def _normalize_ranks(entries: list[AnyRankingEntry]) -> list[AnyRankingEntry]:
     """Recompute ``rank`` from ``position`` + ``tied_with_above``.
 
     Position 1 is always rank 1; subsequent positions either inherit the
@@ -347,7 +603,7 @@ def _normalize_ranks(entries: list[RankingEntry]) -> list[RankingEntry]:
     source of truth. ``position`` from the client wire is taken as
     authoritative — we re-index into 1..N to be defensive.
     """
-    out: list[RankingEntry] = []
+    out: list[AnyRankingEntry] = []
     last_rank = 0
     for idx, entry in enumerate(entries, start=1):
         if idx == 1:
@@ -357,15 +613,77 @@ def _normalize_ranks(entries: list[RankingEntry]) -> list[RankingEntry]:
         else:
             rank = idx
         out.append(
-            RankingEntry(
-                position=idx,
-                rank=rank,
-                tied_with_above=entry.tied_with_above and idx > 1,
-                candidate_ref=entry.candidate_ref,
+            entry.model_copy(
+                update={
+                    "position": idx,
+                    "rank": rank,
+                    "tied_with_above": entry.tied_with_above and idx > 1,
+                }
             )
         )
         last_rank = rank
     return out
+
+
+def _insert_ranking_entries(
+    conn: sqlite3.Connection,
+    sentence_id: str,
+    entries: list[AnyRankingEntry],
+) -> None:
+    for entry in entries:
+        ref = entry.candidate_ref
+        if isinstance(ref, TranslationCandidateRef):
+            conn.execute(
+                """
+                INSERT INTO ranking_entries
+                  (sentence_id, position, rank, tied_with_above,
+                   candidate_kind, translation_name, translation_verse_range,
+                   claude_candidate_id, reading_id)
+                VALUES (?, ?, ?, ?, 'translation', ?, ?, NULL, NULL)
+                """,
+                (
+                    sentence_id,
+                    entry.position,
+                    entry.rank,
+                    1 if entry.tied_with_above else 0,
+                    ref.name,
+                    ref.verse_range,
+                ),
+            )
+        elif isinstance(ref, ClaudeCandidateRef):
+            conn.execute(
+                """
+                INSERT INTO ranking_entries
+                  (sentence_id, position, rank, tied_with_above,
+                   candidate_kind, translation_name, translation_verse_range,
+                   claude_candidate_id, reading_id)
+                VALUES (?, ?, ?, ?, 'claude', NULL, NULL, ?, NULL)
+                """,
+                (
+                    sentence_id,
+                    entry.position,
+                    entry.rank,
+                    1 if entry.tied_with_above else 0,
+                    ref.candidate_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO ranking_entries
+                  (sentence_id, position, rank, tied_with_above,
+                   candidate_kind, translation_name, translation_verse_range,
+                   claude_candidate_id, reading_id)
+                VALUES (?, ?, ?, ?, 'reading', NULL, NULL, NULL, ?)
+                """,
+                (
+                    sentence_id,
+                    entry.position,
+                    entry.rank,
+                    1 if entry.tied_with_above else 0,
+                    ref.reading_id,
+                ),
+            )
 
 
 def put_ranking(
@@ -402,6 +720,20 @@ def put_ranking(
             conn.execute("ROLLBACK")
             raise StaleRankingVersionError(current_version, current_state)
 
+        seen_readings: set[str] = set()
+        for entry in entries:
+            ref = entry.candidate_ref
+            if isinstance(ref, ReadingCandidateRef):
+                if ref.reading_id in seen_readings:
+                    raise InvalidReadingReferenceError(
+                        ref.reading_id,
+                        "the same reading is ranked more than once",
+                    )
+                seen_readings.add(ref.reading_id)
+                _validate_reading_for_sentence(
+                    conn, sentence_id, ref.reading_id
+                )
+
         new_version = current_version + 1
         status = _compute_status(entries)
 
@@ -426,43 +758,7 @@ def put_ranking(
                 (sentence_id,),
             )
 
-        for entry in entries:
-            ref = entry.candidate_ref
-            if isinstance(ref, TranslationCandidateRef):
-                conn.execute(
-                    """
-                    INSERT INTO ranking_entries
-                      (sentence_id, position, rank, tied_with_above,
-                       candidate_kind, translation_name, translation_verse_range,
-                       claude_candidate_id)
-                    VALUES (?, ?, ?, ?, 'translation', ?, ?, NULL)
-                    """,
-                    (
-                        sentence_id,
-                        entry.position,
-                        entry.rank,
-                        1 if entry.tied_with_above else 0,
-                        ref.name,
-                        ref.verse_range,
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO ranking_entries
-                      (sentence_id, position, rank, tied_with_above,
-                       candidate_kind, translation_name, translation_verse_range,
-                       claude_candidate_id)
-                    VALUES (?, ?, ?, ?, 'claude', NULL, NULL, ?)
-                    """,
-                    (
-                        sentence_id,
-                        entry.position,
-                        entry.rank,
-                        1 if entry.tied_with_above else 0,
-                        ref.candidate_id,
-                    ),
-                )
+        _insert_ranking_entries(conn, sentence_id, entries)
         conn.execute("COMMIT")
     except StaleRankingVersionError:
         raise
@@ -637,6 +933,166 @@ def unhide_combo(
     return get_ranking(conn, sentence_id)
 
 
+def hide_recipe(
+    conn: sqlite3.Connection,
+    sentence_id: str,
+    if_match_version: int,
+    recipe_id: str,
+) -> RankingResponse:
+    """Insert a ``hidden_recipes`` row, drop that recipe's reading entries,
+    and bump the rankings ``version`` in one transaction.
+    """
+    _fetch_sentence(conn, sentence_id)
+    now = _utc_now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ranking_row = _fetch_ranking_row(conn, sentence_id)
+        current_version = int(ranking_row["version"]) if ranking_row else 0
+        if current_version != if_match_version:
+            current_state = _serialize_current_state(conn, sentence_id, ranking_row)
+            conn.execute("ROLLBACK")
+            raise StaleRankingVersionError(current_version, current_state)
+
+        new_version = current_version + 1
+        existing = conn.execute(
+            """
+            SELECT 1 FROM hidden_recipes
+            WHERE sentence_id = ? AND recipe_id = ?
+            """,
+            (sentence_id, recipe_id),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO hidden_recipes (sentence_id, recipe_id, hidden_at)
+                VALUES (?, ?, ?)
+                """,
+                (sentence_id, recipe_id, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE hidden_recipes SET hidden_at = ?
+                WHERE sentence_id = ? AND recipe_id = ?
+                """,
+                (now, sentence_id, recipe_id),
+            )
+
+        conn.execute(
+            """
+            DELETE FROM ranking_entries
+            WHERE sentence_id = ? AND candidate_kind = 'reading'
+              AND reading_id IN (
+                SELECT id FROM readings
+                WHERE sentence_id = ? AND recipe_id = ?
+              )
+            """,
+            (sentence_id, sentence_id, recipe_id),
+        )
+
+        # Renumber from the saved ranks, not from the saved flags: an entry
+        # that was tied with a removed reading must not become tied with
+        # whatever stood above that reading.
+        kept = _entries_for_sentence(conn, sentence_id)
+        remaining_entries = _normalize_ranks(
+            [
+                entry.model_copy(
+                    update={
+                        "tied_with_above": i > 0
+                        and entry.rank == kept[i - 1].rank
+                    }
+                )
+                for i, entry in enumerate(kept)
+            ]
+        )
+        conn.execute(
+            "DELETE FROM ranking_entries WHERE sentence_id = ?",
+            (sentence_id,),
+        )
+        _insert_ranking_entries(conn, sentence_id, remaining_entries)
+        status = _compute_status(remaining_entries)
+
+        if ranking_row is None:
+            conn.execute(
+                """
+                INSERT INTO rankings (sentence_id, notes, status, version, updated_at)
+                VALUES (?, NULL, ?, ?, ?)
+                """,
+                (sentence_id, status, new_version, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE rankings SET status=?, version=?, updated_at=?
+                WHERE sentence_id=? AND version=?
+                """,
+                (status, new_version, now, sentence_id, current_version),
+            )
+        conn.execute("COMMIT")
+    except StaleRankingVersionError:
+        raise
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return get_ranking(conn, sentence_id)
+
+
+def unhide_recipe(
+    conn: sqlite3.Connection,
+    sentence_id: str,
+    if_match_version: int,
+    recipe_id: str,
+) -> RankingResponse:
+    """Delete a ``hidden_recipes`` row and bump the rankings ``version``."""
+    _fetch_sentence(conn, sentence_id)
+    now = _utc_now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ranking_row = _fetch_ranking_row(conn, sentence_id)
+        current_version = int(ranking_row["version"]) if ranking_row else 0
+        if current_version != if_match_version:
+            current_state = _serialize_current_state(conn, sentence_id, ranking_row)
+            conn.execute("ROLLBACK")
+            raise StaleRankingVersionError(current_version, current_state)
+
+        existing = conn.execute(
+            "SELECT 1 FROM hidden_recipes WHERE sentence_id=? AND recipe_id=?",
+            (sentence_id, recipe_id),
+        ).fetchone()
+        if existing is None:
+            conn.execute("ROLLBACK")
+            raise HiddenRecipeNotFoundError(recipe_id)
+
+        conn.execute(
+            "DELETE FROM hidden_recipes WHERE sentence_id=? AND recipe_id=?",
+            (sentence_id, recipe_id),
+        )
+        new_version = current_version + 1
+        if ranking_row is None:
+            conn.execute(
+                """
+                INSERT INTO rankings (sentence_id, notes, status, version, updated_at)
+                VALUES (?, NULL, 'partial', ?, ?)
+                """,
+                (sentence_id, new_version, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE rankings SET version=?, updated_at=?
+                WHERE sentence_id=? AND version=?
+                """,
+                (new_version, now, sentence_id, current_version),
+            )
+        conn.execute("COMMIT")
+    except (StaleRankingVersionError, HiddenRecipeNotFoundError):
+        raise
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return get_ranking(conn, sentence_id)
+
+
 def post_tie_break(
     conn: sqlite3.Connection,
     sentence_id: str,
@@ -655,10 +1111,13 @@ def post_tie_break(
 
     now = _utc_now()
     winner = request.winner
-    tied_against_payload = [t.model_dump() for t in request.tied_against]
+    tied_against_payload = [
+        t.model_dump(exclude_none=True) for t in request.tied_against
+    ]
     tied_against_json = json.dumps(
         tied_against_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
+    winner_out: AnyCandidateRef = winner
     conn.execute("BEGIN IMMEDIATE")
     try:
         ranking_row = _fetch_ranking_row(conn, sentence_id)
@@ -667,6 +1126,20 @@ def post_tie_break(
             current_state = _serialize_current_state(conn, sentence_id, ranking_row)
             conn.execute("ROLLBACK")
             raise StaleRankingVersionError(current_version, current_state)
+
+        if isinstance(winner, ReadingCandidateRef):
+            reading_row = _validate_reading_for_sentence(
+                conn, sentence_id, winner.reading_id
+            )
+            winner_out = _reading_ref(reading_row)
+        _validate_tie_break_winner(conn, sentence_id, winner)
+        _validate_tie_break_tied_against(
+            conn, sentence_id, request.tied_against
+        )
+        tied_against_out = [
+            _response_ref_for_request_ref(conn, t)
+            for t in request.tied_against
+        ]
         new_version = current_version + 1
 
         if isinstance(winner, TranslationCandidateRef):
@@ -675,9 +1148,10 @@ def post_tie_break(
                 INSERT INTO tie_break_decisions
                   (sentence_id, resolved_at, winner_kind,
                    winner_translation_name, winner_translation_verse_range,
-                   winner_claude_candidate_id, tied_against_json,
-                   reason, version)
-                VALUES (?, ?, 'translation', ?, ?, NULL, ?, 'tie-broken-by-Gavin', ?)
+                   winner_claude_candidate_id, winner_reading_id,
+                   tied_against_json, reason, version)
+                VALUES (?, ?, 'translation', ?, ?, NULL, NULL, ?,
+                        'tie-broken-by-Gavin', ?)
                 """,
                 (
                     sentence_id,
@@ -688,20 +1162,40 @@ def post_tie_break(
                     new_version,
                 ),
             )
+        elif isinstance(winner, ClaudeCandidateRef):
+            conn.execute(
+                """
+                INSERT INTO tie_break_decisions
+                  (sentence_id, resolved_at, winner_kind,
+                   winner_translation_name, winner_translation_verse_range,
+                   winner_claude_candidate_id, winner_reading_id,
+                   tied_against_json, reason, version)
+                VALUES (?, ?, 'claude', NULL, NULL, ?, NULL, ?,
+                        'tie-broken-by-Gavin', ?)
+                """,
+                (
+                    sentence_id,
+                    now,
+                    winner.candidate_id,
+                    tied_against_json,
+                    new_version,
+                ),
+            )
         else:
             conn.execute(
                 """
                 INSERT INTO tie_break_decisions
                   (sentence_id, resolved_at, winner_kind,
                    winner_translation_name, winner_translation_verse_range,
-                   winner_claude_candidate_id, tied_against_json,
-                   reason, version)
-                VALUES (?, ?, 'claude', NULL, NULL, ?, ?, 'tie-broken-by-Gavin', ?)
+                   winner_claude_candidate_id, winner_reading_id,
+                   tied_against_json, reason, version)
+                VALUES (?, ?, 'reading', NULL, NULL, NULL, ?, ?,
+                        'tie-broken-by-Gavin', ?)
                 """,
                 (
                     sentence_id,
                     now,
-                    winner.candidate_id,
+                    winner.reading_id,
                     tied_against_json,
                     new_version,
                 ),
@@ -733,8 +1227,8 @@ def post_tie_break(
     return TieBreakResponse(
         sentence_id=sentence_id,
         resolved_at=now,
-        winner=winner,
-        tied_against=request.tied_against,
+        winner=winner_out,
+        tied_against=tied_against_out,
         reason="tie-broken-by-Gavin",
         version=new_version,
     )

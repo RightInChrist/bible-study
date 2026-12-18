@@ -58,3 +58,58 @@ class HiddenComboNotFoundError(DomainError):
             message=f"hidden combo {combo_id!r} not found",
             details={"combo_id": combo_id},
         )
+
+
+class InvalidReadingReferenceError(DomainError):
+    """A ranking entry or tie-break names a reading it cannot use here."""
+
+    status_code = 422
+    code = "invalid_reading"
+
+    def __init__(self, reading_id: str, reason: str) -> None:
+        super().__init__(
+            message=f"reading {reading_id!r} cannot be used on this sentence: {reason}",
+            details={"reading_id": reading_id, "reason": reason},
+        )
+        self.reading_id = reading_id
+        self.reason = reason
+
+
+class InvalidTieBreakWinnerError(DomainError):
+    """A tie-break winner is not one of the tied entries."""
+
+    status_code = 422
+    code = "invalid_tie_break_winner"
+
+    def __init__(self, sentence_id: str) -> None:
+        super().__init__(
+            message="tie-break winner must be one of the tied entries",
+            details={"sentence_id": sentence_id},
+        )
+
+
+class InvalidTieBreakTiedAgainstError(DomainError):
+    """A tie-break ``tied_against`` entry is not one of the tied entries."""
+
+    status_code = 422
+    code = "invalid_tie_break_tied_against"
+
+    def __init__(self, sentence_id: str) -> None:
+        super().__init__(
+            message=(
+                "tie-break tied_against entries must be one of the tied "
+                "entries"
+            ),
+            details={"sentence_id": sentence_id},
+        )
+
+
+class HiddenRecipeNotFoundError(DomainError):
+    status_code = 404
+    code = "hidden_recipe_not_found"
+
+    def __init__(self, recipe_id: str) -> None:
+        super().__init__(
+            message=f"hidden recipe {recipe_id!r} not found",
+            details={"recipe_id": recipe_id},
+        )

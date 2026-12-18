@@ -1,6 +1,7 @@
 """Carry loaded readings through a re-import (plan §4 "Re-import")."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -212,11 +213,12 @@ def rematch_unmatched_readings(
 
 
 def verify_readings_precommit(conn: sqlite3.Connection) -> None:
-    """Pre-commit readings hook; slice 3 adds ranking/tie-break checks here."""
+    """Pre-commit readings hook: readings and reading-bearing choices agree."""
     existing = {
         str(row[0])
         for row in conn.execute("SELECT sentence_id FROM sentences").fetchall()
     }
+    reading_sentence: dict[str, str | None] = {}
     rows = conn.execute(
         "SELECT id, sentence_id, match_state FROM readings ORDER BY id"
     ).fetchall()
@@ -224,6 +226,9 @@ def verify_readings_precommit(conn: sqlite3.Connection) -> None:
         reading_id = str(row[0])
         sentence_id = row[1]
         state = str(row[2])
+        reading_sentence[reading_id] = (
+            None if sentence_id is None else str(sentence_id)
+        )
         if sentence_id is not None and str(sentence_id) not in existing:
             raise ReadingIntegrityError(
                 reading_id,
@@ -234,6 +239,66 @@ def verify_readings_precommit(conn: sqlite3.Connection) -> None:
                 reading_id,
                 f"unmatched reading names sentence {sentence_id!r}",
             )
+
+    entry_rows = conn.execute(
+        """
+        SELECT sentence_id, position, reading_id
+        FROM ranking_entries
+        WHERE candidate_kind = 'reading'
+        ORDER BY sentence_id, position
+        """
+    ).fetchall()
+    for row in entry_rows:
+        entry_sentence = str(row[0])
+        reading_id = str(row[2])
+        own_sentence = reading_sentence.get(reading_id)
+        if own_sentence is None or own_sentence != entry_sentence:
+            raise ReadingIntegrityError(
+                reading_id,
+                f"ranking entry on sentence {entry_sentence!r} is not on "
+                f"the reading's own sentence {own_sentence!r}",
+            )
+
+    tie_rows = conn.execute(
+        """
+        SELECT sentence_id, resolved_at, winner_reading_id, tied_against_json
+        FROM tie_break_decisions
+        ORDER BY sentence_id, resolved_at
+        """
+    ).fetchall()
+    for row in tie_rows:
+        sentence_id = str(row[0])
+        if row[2] is not None:
+            reading_id = str(row[2])
+            own_sentence = reading_sentence.get(reading_id)
+            if own_sentence is None or own_sentence != sentence_id:
+                raise ReadingIntegrityError(
+                    reading_id,
+                    f"tie-break on sentence {sentence_id!r} names a reading "
+                    f"on {own_sentence!r}",
+                )
+        raw = row[3]
+        if not raw:
+            continue
+        try:
+            tied = json.loads(str(raw))
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(tied, list):
+            continue
+        for item in tied:
+            if not isinstance(item, dict) or item.get("kind") != "reading":
+                continue
+            reading_id_value = item.get("reading_id")
+            if not isinstance(reading_id_value, str):
+                continue
+            own_sentence = reading_sentence.get(reading_id_value)
+            if own_sentence is None or own_sentence != sentence_id:
+                raise ReadingIntegrityError(
+                    reading_id_value,
+                    f"tie-break on sentence {sentence_id!r} names a reading "
+                    f"on {own_sentence!r}",
+                )
 
 
 __all__ = [
