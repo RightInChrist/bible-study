@@ -241,6 +241,7 @@ def seed_tie_break(
     winner_translation_name: str | None = None,
     winner_translation_verse_range: str | None = None,
     winner_claude_candidate_id: int | None = None,
+    winner_reading_id: str | None = None,
     tied_against_json: str = "[]",
 ) -> None:
     conn = sqlite3.connect(db_path)
@@ -250,8 +251,9 @@ def seed_tie_break(
             INSERT INTO tie_break_decisions (
                 sentence_id, resolved_at, winner_kind,
                 winner_translation_name, winner_translation_verse_range,
-                winner_claude_candidate_id, tied_against_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                winner_claude_candidate_id, winner_reading_id,
+                tied_against_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sentence_id,
@@ -260,6 +262,7 @@ def seed_tie_break(
                 winner_translation_name,
                 winner_translation_verse_range,
                 winner_claude_candidate_id,
+                winner_reading_id,
                 tied_against_json,
             ),
         )

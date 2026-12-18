@@ -30,12 +30,37 @@ def _delete_by_candidate_ids(
     )
 
 
+def _delete_reading_ids(
+    conn: sqlite3.Connection, sentence_id: str
+) -> list[str]:
+    return [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT id FROM readings WHERE sentence_id = ? ORDER BY id",
+            (sentence_id,),
+        ).fetchall()
+    ]
+
+
+def _delete_by_reading_ids(
+    conn: sqlite3.Connection, table: str, column: str, reading_ids: list[str]
+) -> None:
+    if not reading_ids:
+        return
+    placeholders = ",".join("?" for _ in reading_ids)
+    conn.execute(
+        f"DELETE FROM {table} WHERE {column} IN ({placeholders})",
+        tuple(reading_ids),
+    )
+
+
 def delete_sentence_work(
     conn: sqlite3.Connection, sentence_ids: Iterable[str]
 ) -> None:
     """Delete dependent work for each old sentence, child-first."""
     for sentence_id in sorted(set(sentence_ids)):
         candidate_ids = _delete_candidate_ids(conn, sentence_id)
+        reading_ids = _delete_reading_ids(conn, sentence_id)
 
         # 1. ranking_entries and tie_break_decisions: own rows plus rows
         # referencing the sentence's candidates.
@@ -45,6 +70,9 @@ def delete_sentence_work(
         _delete_by_candidate_ids(
             conn, "ranking_entries", "claude_candidate_id", candidate_ids
         )
+        _delete_by_reading_ids(
+            conn, "ranking_entries", "reading_id", reading_ids
+        )
         conn.execute(
             "DELETE FROM tie_break_decisions WHERE sentence_id = ?", (sentence_id,)
         )
@@ -53,6 +81,12 @@ def delete_sentence_work(
             "tie_break_decisions",
             "winner_claude_candidate_id",
             candidate_ids,
+        )
+        _delete_by_reading_ids(
+            conn,
+            "tie_break_decisions",
+            "winner_reading_id",
+            reading_ids,
         )
 
         # 2. rankings

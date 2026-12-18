@@ -80,18 +80,37 @@ def _capture_revision_sql(module_name: str) -> list[str]:
     revision_module = importlib.import_module(module_name)
     captured: list[str] = []
 
+    class _Result:
+        def fetchall(self) -> list[object]:
+            return []
+
+        def fetchone(self) -> None:
+            return None
+
+    class _RecordingBind:
+        def exec_driver_sql(self, sql: object, *_args: object, **_kwargs: object) -> _Result:
+            captured.append(str(sql))
+            return _Result()
+
     class _RecordingOp:
         def execute(self, sql: object, *_args: object, **_kwargs: object) -> None:
             captured.append(str(sql))
 
+        def get_bind(self) -> _RecordingBind:
+            return _RecordingBind()
+
     import alembic.op as op_module
 
     original = op_module.execute
-    op_module.execute = _RecordingOp().execute  # type: ignore[assignment]
+    original_get_bind = op_module.get_bind
+    recorder = _RecordingOp()
+    op_module.execute = recorder.execute  # type: ignore[assignment]
+    op_module.get_bind = recorder.get_bind  # type: ignore[assignment]
     try:
         revision_module.upgrade()
     finally:
         op_module.execute = original  # type: ignore[assignment]
+        op_module.get_bind = original_get_bind  # type: ignore[assignment]
     return captured
 
 
@@ -117,6 +136,9 @@ def _apply_0001_init(db_path: Path) -> None:
     captured_0005 = _capture_revision_sql(
         "api.migrations.versions.0005_readings"
     )
+    captured_0006 = _capture_revision_sql(
+        "api.migrations.versions.0006_reading_rankings"
+    )
 
     conn = sqlite3.connect(str(db_path))
     try:
@@ -132,11 +154,13 @@ def _apply_0001_init(db_path: Path) -> None:
             conn.execute(sql)
         for sql in captured_0005:
             conn.execute(sql)
+        for sql in captured_0006:
+            conn.execute(sql)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO alembic_version (version_num) VALUES ('0005_readings')"
+            "INSERT INTO alembic_version (version_num) VALUES ('0006_reading_rankings')"
         )
         conn.execute("COMMIT")
     finally:

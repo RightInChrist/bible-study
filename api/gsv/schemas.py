@@ -34,7 +34,7 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.claude.schemas import SourceSetId
-from api.rankings.schemas import TranslationName
+from api.rankings.schemas import ReadingRecipeInfo, TranslationName
 
 
 # A "single-winner" provenance — used for both ``translation``/``claude``
@@ -59,8 +59,25 @@ class ClaudeWinner(BaseModel):
     sources_seen: list[str] = Field(default_factory=list)
 
 
+class ReadingWinner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    reading_id: str
+    recipe: ReadingRecipeInfo
+    recipe_id: str
+    recipe_name: str
+    harness: str
+    model: str
+    effort: str
+    listener: str | None = None
+    model_ran: str
+    generated_at: str
+
+
 SingleWinner = Annotated[
-    Union[TranslationWinner, ClaudeWinner], Field(discriminator="kind")
+    Union[TranslationWinner, ClaudeWinner, ReadingWinner],
+    Field(discriminator="kind"),
 ]
 
 
@@ -107,6 +124,25 @@ class GsvClaudeProvenance(BaseModel):
     greek_changes: list[GsvGreekChange] = Field(default_factory=list)
 
 
+class GsvReadingProvenance(BaseModel):
+    """Single-winner loaded reading."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["reading"] = "reading"
+    reading_id: str
+    recipe: ReadingRecipeInfo
+    recipe_id: str
+    recipe_name: str
+    harness: str
+    model: str
+    effort: str
+    listener: str | None = None
+    model_ran: str
+    generated_at: str
+    greek_changes: list[GsvGreekChange] = Field(default_factory=list)
+
+
 class GsvTieEntry(BaseModel):
     """One entry inside an unresolved tie."""
 
@@ -150,6 +186,7 @@ GsvProvenance = Annotated[
     Union[
         GsvTranslationProvenance,
         GsvClaudeProvenance,
+        GsvReadingProvenance,
         GsvTieProvenance,
         GsvTieBrokenProvenance,
         GsvUnrankedProvenance,

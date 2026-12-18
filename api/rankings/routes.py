@@ -20,6 +20,7 @@ from api.deps import db_connection
 from api.rankings.errors import IfMatchRequiredError
 from api.rankings.schemas import (
     HideComboRequest,
+    HideRecipeRequest,
     RankingResponse,
     RankingWriteRequest,
     TieBreakRequest,
@@ -28,9 +29,11 @@ from api.rankings.schemas import (
 from api.rankings.service import (
     get_ranking,
     hide_combo,
+    hide_recipe,
     post_tie_break,
     put_ranking,
     unhide_combo,
+    unhide_recipe,
 )
 
 
@@ -125,6 +128,46 @@ def delete_hidden_combo_route(
 ) -> RankingResponse:
     version = _parse_if_match(if_match)
     return unhide_combo(conn, sentence_id, version, combo_id)
+
+
+@router.post(
+    "/{sentence_id}/hidden-recipes",
+    response_model=RankingResponse,
+    response_model_exclude_none=True,
+    responses={
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        428: {"model": ErrorResponse},
+    },
+)
+def post_hidden_recipe_route(
+    sentence_id: str,
+    body: HideRecipeRequest,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    conn=Depends(db_connection),
+) -> RankingResponse:
+    version = _parse_if_match(if_match)
+    return hide_recipe(conn, sentence_id, version, body.recipe_id)
+
+
+@router.delete(
+    "/{sentence_id}/hidden-recipes/{recipe_id}",
+    response_model=RankingResponse,
+    response_model_exclude_none=True,
+    responses={
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        428: {"model": ErrorResponse},
+    },
+)
+def delete_hidden_recipe_route(
+    sentence_id: str,
+    recipe_id: str,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    conn=Depends(db_connection),
+) -> RankingResponse:
+    version = _parse_if_match(if_match)
+    return unhide_recipe(conn, sentence_id, version, recipe_id)
 
 
 @router.post(
