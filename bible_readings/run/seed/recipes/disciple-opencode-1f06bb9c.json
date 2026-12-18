@@ -1,0 +1,10 @@
+{
+  "effort": "high",
+  "harness": "opencode",
+  "listener": "a disciple",
+  "model": "deepseek-v4.1-flash",
+  "name": "disciple-opencode",
+  "prompt_id": "listener-disciple-v1",
+  "prompt_sha256": "2c47dc618563a400793e6c3824a8f123ea1295261e1d8b4f812e7abdd19c347c",
+  "source_set_id": "BOTH_GREEK"
+}

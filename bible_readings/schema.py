@@ -20,6 +20,10 @@ SourceSetId = Literal[
     "ENGLISH_ONLY_BSB",
 ]
 
+# Where a run's ``model_reported`` came from: the provider's own response, or
+# only the setting the harness was given.
+ModelSource = Literal["provider", "harness_config"]
+
 
 class ReadingNote(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -41,6 +45,8 @@ class Reading(BaseModel):
     grounds: str | None = None
     unsure: str | None = None
     legacy_candidate_id: int | None = None
+    # Set by the runner, never by a model: the English is long for its Greek.
+    maybe_more_than_the_sentence: Literal[True] | None = None
 
 
 class SourceDocument(RootModel[dict[str, object]]):
@@ -94,6 +100,8 @@ class Run(BaseModel):
     harness_version: str | None = None
     model_requested: str = Field(min_length=1)
     model_reported: str = Field(min_length=1)
+    # Absent in files written before it existed: not known.
+    model_reported_by: ModelSource | None = None
     effort: str = ""
     started_at: str | None = None
     ended_at: str | None = None
