@@ -41,6 +41,8 @@ class Reading(BaseModel):
     grounds: str | None = None
     unsure: str | None = None
     legacy_candidate_id: int | None = None
+    # Set by the runner, never by a model: the English is long for its Greek.
+    maybe_more_than_the_sentence: Literal[True] | None = None
 
 
 class SourceDocument(RootModel[dict[str, object]]):
