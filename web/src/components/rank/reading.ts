@@ -99,7 +99,7 @@ export function readingHasFlag(body: ReadingBody | null | undefined): boolean {
 }
 
 export function readingFlagText(): string {
-  return "⚠ maybe more than the sentence (maybe_more_than_the_sentence)";
+  return "⚠ maybe more than the sentence";
 }
 
 export function candidateResponseRefLabel(ref: CandidateResponseRef): string {

@@ -259,6 +259,10 @@ function RankEditor({
     }
   }
 
+  useEffect(() => {
+    setTieBreakResult(null);
+  }, [sentenceId]);
+
   // Keep focus and lift indices inside the ranked list as it shrinks.
   useEffect(() => {
     if (draftEntries.length === 0) {
@@ -279,10 +283,36 @@ function RankEditor({
     [server.available_candidates, server.entries],
   );
 
+  const entriesSaved = useMemo(
+    () => entriesEqual(server.entries, draftEntries),
+    [server.entries, draftEntries],
+  );
+
   const isDirty = useMemo(() => {
     if ((server.notes ?? "") !== draftNotes) return true;
-    return !entriesEqual(server.entries, draftEntries);
-  }, [server.entries, server.notes, draftEntries, draftNotes]);
+    return !entriesSaved;
+  }, [entriesSaved, server.notes, draftNotes]);
+
+  const savedTopEntries = useMemo(
+    () => server.entries.filter((e) => e.rank === 1),
+    [server.entries],
+  );
+
+  const tieBreakSaved = entriesSaved && savedTopEntries.length >= 2;
+
+  const activeTieBreakResult = useMemo<TieBreakResultView | null>(() => {
+    if (tieBreakResult === null) return null;
+    if (savedTopEntries.length < 2) return null;
+    const winnerKey = candidateRefKey(tieBreakResult.winner);
+    if (
+      !savedTopEntries.some(
+        (entry) => candidateRefKey(entry.candidate_ref) === winnerKey,
+      )
+    ) {
+      return null;
+    }
+    return tieBreakResult;
+  }, [tieBreakResult, savedTopEntries]);
 
   const hiddenRecipes = useMemo(
     () => server.hidden_recipes ?? [],
@@ -428,6 +458,7 @@ function RankEditor({
   const onHide = useCallback(
     async (card: AvailableCandidate): Promise<void> => {
       if (card.kind === "translation") return;
+      setSaveError(null);
       setIsHiding(true);
       try {
         if (card.kind === "reading") {
@@ -498,6 +529,7 @@ function RankEditor({
 
   const onUnhideCombo = useCallback(
     async (combo: HiddenCombo): Promise<void> => {
+      setSaveError(null);
       setIsHiding(true);
       try {
         const result = await unhideComboMutation.mutateAsync({
@@ -517,6 +549,7 @@ function RankEditor({
 
   const onUnhideRecipe = useCallback(
     async (recipe: HiddenRecipe): Promise<void> => {
+      setSaveError(null);
       setIsHiding(true);
       try {
         const result = await unhideRecipeMutation.mutateAsync({
@@ -536,7 +569,9 @@ function RankEditor({
 
   const onTieBreak = useCallback(
     async (winnerRef: CandidateResponseRef): Promise<void> => {
-      const topEntries = draftEntries.filter((e) => e.rank === 1);
+      if (!entriesEqual(server.entries, draftEntries)) return;
+      const topEntries = server.entries.filter((e) => e.rank === 1);
+      if (topEntries.length < 2) return;
       const winnerKey = candidateRefKey(winnerRef);
       const winnerEntry = topEntries.find(
         (e) => candidateRefKey(e.candidate_ref) === winnerKey,
@@ -545,6 +580,7 @@ function RankEditor({
       const tiedAgainst = topEntries
         .filter((e) => e !== winnerEntry)
         .map((e) => toRequestCandidateRef(e.candidate_ref));
+      setSaveError(null);
       setIsTieBreaking(true);
       try {
         const result = await tieBreakMutation.mutateAsync({
@@ -568,6 +604,7 @@ function RankEditor({
       }
     },
     [
+      server.entries,
       draftEntries,
       sentenceId,
       serverVersion,
@@ -577,7 +614,9 @@ function RankEditor({
   );
 
   const tieBreakOptions = useMemo<TieBreakOption[]>(() => {
-    const topEntries = draftEntries.filter((e) => e.rank === 1);
+    const topEntries = tieBreakSaved
+      ? savedTopEntries
+      : draftEntries.filter((e) => e.rank === 1);
     if (topEntries.length < 2) return [];
     return topEntries.map((entry) => {
       const key = candidateRefKey(entry.candidate_ref);
@@ -595,7 +634,7 @@ function RankEditor({
           : "";
       return { key, ref: entry.candidate_ref, label, text };
     });
-  }, [draftEntries, cardLookup]);
+  }, [tieBreakSaved, savedTopEntries, draftEntries, cardLookup]);
 
   const addCard = useCallback((card: AvailableCandidate): void => {
     const key = candidateRefKey(candidateRefForCard(card));
@@ -804,8 +843,9 @@ function RankEditor({
         <div className="rank-page__main">
           <TieBreakControl
             options={tieBreakOptions}
-            result={tieBreakResult}
+            result={activeTieBreakResult}
             busy={isTieBreaking}
+            canChoose={tieBreakSaved}
             onChoose={(ref) => void onTieBreak(ref)}
           />
           <CandidateList

@@ -371,7 +371,8 @@ describe("RankPage readings", () => {
     });
     renderRank();
     const card = await screen.findByTestId("unranked-card");
-    expect(card).toHaveTextContent(/maybe_more_than_the_sentence/);
+    expect(card).toHaveTextContent(/maybe more than the sentence/);
+    expect(card).not.toHaveTextContent("maybe_more_than_the_sentence");
     const details = within(card).getByText("Notes").closest("details");
     expect(details).not.toBeNull();
     expect(details).not.toHaveAttribute("open");
@@ -509,6 +510,254 @@ describe("RankPage reading tie-breaks", () => {
     });
     const tied = (posted as unknown as TieBreakRequest).tied_against[0];
     expect(Object.keys(tied).sort()).toEqual(["kind", "reading_id"]);
+  });
+  function readingTieBreakHandler(version = 5): ReturnType<typeof vi.fn> {
+    return vi.fn((_body: TieBreakRequest) => ({
+      status: 200,
+      json: {
+        sentence_id: SENTENCE_ID,
+        resolved_at: "2026-12-17T12:00:00Z",
+        winner: readingResponseRef(),
+        tied_against: [
+          { kind: "translation", name: "BSB", verse_range: "5:3" },
+        ],
+        reason: "tie-broken-by-Gavin",
+        version,
+      } satisfies TieBreakResponse,
+    }));
+  }
+
+  function putEchoingTiedEntries() {
+    return vi.fn((body: RankingWriteRequest, headers: Headers) => ({
+      status: 200,
+      json: fakeRanking({
+        version: Number.parseInt(headers.get("If-Match") ?? "0", 10) + 1,
+        entries: body.entries.map((entry) => ({
+          position: entry.position,
+          rank: entry.rank,
+          tied_with_above: entry.tied_with_above,
+          candidate_ref:
+            entry.candidate_ref.kind === "reading"
+              ? readingResponseRef()
+              : entry.candidate_ref,
+        })),
+      }),
+    }));
+  }
+
+  it("clears the tie-break result when the tie is undone and saved", async () => {
+    const tieBreakHandler = readingTieBreakHandler();
+    const putHandler = putEchoingTiedEntries();
+    mountFetch({ ranking: tiedRanking(), tieBreakHandler, putHandler });
+    renderRank();
+    await screen.findByTestId("tie-break-control");
+    const readingOption = screen
+      .getAllByTestId("tie-break-option")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingOption as HTMLElement).getByTestId("tie-break-winner"),
+    );
+    await screen.findByTestId("tie-break-result");
+
+    const readingCard = screen
+      .getAllByTestId("rank-card")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingCard as HTMLElement).getByTestId("rank-card__tie"),
+    );
+    await userEvent.click(screen.getByTestId("rank-savebar__save"));
+    await waitFor(() => expect(putHandler).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByTestId("tie-break-result")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("clears the tie-break result when the winning recipe is hidden", async () => {
+    const tieBreakHandler = readingTieBreakHandler();
+    const hideRecipeHandler = vi.fn(
+      (body: { recipe_id: string }, headers: Headers) => {
+        expect(headers.get("If-Match")).toBe("5");
+        expect(body).toEqual({ recipe_id: RECIPE_ID });
+        return {
+          status: 200,
+          json: fakeRanking({
+            version: 6,
+            available_candidates: [bsbCard()],
+            entries: [
+              {
+                position: 1,
+                rank: 1,
+                tied_with_above: false,
+                candidate_ref: {
+                  kind: "translation" as const,
+                  name: "BSB" as const,
+                  verse_range: "5:3",
+                },
+              },
+            ],
+            hidden_recipes: [
+              {
+                sentence_id: SENTENCE_ID,
+                recipe_id: RECIPE_ID,
+                hidden_at: "2026-12-17T12:00:00Z",
+              },
+            ],
+          }),
+        };
+      },
+    );
+    mountFetch({ ranking: tiedRanking(), tieBreakHandler, hideRecipeHandler });
+    renderRank();
+    await screen.findByTestId("tie-break-control");
+    const readingOption = screen
+      .getAllByTestId("tie-break-option")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingOption as HTMLElement).getByTestId("tie-break-winner"),
+    );
+    await screen.findByTestId("tie-break-result");
+
+    const readingCard = screen
+      .getAllByTestId("rank-card")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingCard as HTMLElement).getByTestId("rank-card__hide"),
+    );
+    await waitFor(() => expect(hideRecipeHandler).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByTestId("tie-break-result")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("requires the rank-1 tie to be saved before a winner can be chosen", async () => {
+    let posted: TieBreakRequest | null = null;
+    const tieBreakHandler = vi.fn((body: TieBreakRequest) => {
+      posted = body;
+      return {
+        status: 200,
+        json: {
+          sentence_id: SENTENCE_ID,
+          resolved_at: "2026-12-17T12:00:00Z",
+          winner: readingResponseRef(),
+          tied_against: [
+            { kind: "translation", name: "BSB", verse_range: "5:3" },
+          ],
+          reason: "tie-broken-by-Gavin",
+          version: 2,
+        } satisfies TieBreakResponse,
+      };
+    });
+    const putHandler = putEchoingTiedEntries();
+    const fetchMock = mountFetch({
+      ranking: fakeRanking({ version: 0, entries: [] }),
+      putHandler,
+      tieBreakHandler,
+    });
+    renderRank();
+    const unranked = await screen.findAllByTestId("unranked-card");
+    const bsbUnranked = unranked.find((el) =>
+      (el.textContent ?? "").includes(BSB_TEXT),
+    );
+    const readingUnranked = unranked.find((el) =>
+      (el.textContent ?? "").includes(READING_ENGLISH),
+    );
+    await userEvent.click(
+      within(bsbUnranked as HTMLElement).getByTestId("unranked-card__add"),
+    );
+    await userEvent.click(
+      within(readingUnranked as HTMLElement).getByTestId("unranked-card__add"),
+    );
+    const readingCard = screen
+      .getAllByTestId("rank-card")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingCard as HTMLElement).getByTestId("rank-card__tie"),
+    );
+
+    const hint = await screen.findByText(
+      "Save the ranking first, then pick the winner.",
+    );
+    expect(hint).toBeInTheDocument();
+    const disabledButtons = screen.getAllByTestId("tie-break-winner");
+    expect(disabledButtons).toHaveLength(2);
+    for (const button of disabledButtons) {
+      expect(button).toBeDisabled();
+    }
+    expect(calls(fetchMock, "POST", "/tie-break")).toHaveLength(0);
+
+    await userEvent.click(screen.getByTestId("rank-savebar__save"));
+    await waitFor(() => expect(putHandler).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Save the ranking first, then pick the winner."),
+      ).not.toBeInTheDocument(),
+    );
+    const enabledButtons = screen.getAllByTestId("tie-break-winner");
+    for (const button of enabledButtons) {
+      expect(button).toBeEnabled();
+    }
+    const readingOption = screen
+      .getAllByTestId("tie-break-option")
+      .find((el) => el.getAttribute("data-candidate-kind") === "reading");
+    await userEvent.click(
+      within(readingOption as HTMLElement).getByTestId("tie-break-winner"),
+    );
+    await waitFor(() => expect(tieBreakHandler).toHaveBeenCalledOnce());
+    expect(posted).toEqual({
+      winner: { kind: "reading", reading_id: READING_ID },
+      tied_against: [
+        { kind: "translation", name: "BSB", verse_range: "5:3" },
+      ],
+    });
+  });
+});
+
+describe("RankPage mutation errors", () => {
+  it("clears an earlier action error when a later action succeeds", async () => {
+    const hiddenCombo = {
+      sentence_id: SENTENCE_ID,
+      style_prompt_version: "literal-v1",
+      source_set_id: "BOTH_GREEK",
+      model: "claude-opus-4-7+xhigh",
+      hidden_at: "2026-12-17T12:00:00Z",
+      version: 2,
+    };
+    const hideRecipeHandler = vi.fn(() => ({
+      status: 422,
+      json: {
+        code: "invalid_reading_reference",
+        message: "cannot hide this recipe",
+        details: null,
+      },
+    }));
+    const unhideComboHandler = vi.fn(() => ({
+      status: 200,
+      json: fakeRanking({ version: 3, hidden_combos: [] }),
+    }));
+    mountFetch({
+      ranking: fakeRanking({
+        version: 2,
+        hidden_combos: [hiddenCombo],
+        available_candidates: [bsbCard(), readingCard()],
+      }),
+      hideRecipeHandler,
+      unhideComboHandler,
+    });
+    renderRank();
+    const readingUnranked = (await screen.findAllByTestId("unranked-card")).find(
+      (el) => (el.textContent ?? "").includes(READING_ENGLISH),
+    );
+    await userEvent.click(
+      within(readingUnranked as HTMLElement).getByTestId("unranked-card__hide"),
+    );
+    const error = await screen.findByTestId("rank-save-error");
+    expect(error).toHaveTextContent("cannot hide this recipe");
+
+    await userEvent.click(screen.getByTestId("hidden-combo__unhide"));
+    await waitFor(() => expect(unhideComboHandler).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByTestId("rank-save-error")).not.toBeInTheDocument(),
+    );
   });
 });
 

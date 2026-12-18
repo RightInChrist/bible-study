@@ -18,10 +18,17 @@ interface Props {
   options: TieBreakOption[];
   result: TieBreakResultView | null;
   busy: boolean;
+  canChoose: boolean;
   onChoose(ref: CandidateResponseRef): void;
 }
 
-export function TieBreakControl({ options, result, busy, onChoose }: Props) {
+export function TieBreakControl({
+  options,
+  result,
+  busy,
+  canChoose,
+  onChoose,
+}: Props) {
   if (options.length < 2 && result === null) return null;
   const winnerText =
     result && result.winner.kind === "reading" ? result.winner.english : null;
@@ -44,6 +51,11 @@ export function TieBreakControl({ options, result, busy, onChoose }: Props) {
       {options.length >= 2 ? (
         <>
           <h2 className="rank-tiebreak__title">Tie at rank 1</h2>
+          {!canChoose ? (
+            <p className="rank-tiebreak__hint" data-testid="tie-break-hint">
+              Save the ranking first, then pick the winner.
+            </p>
+          ) : null}
           <ul className="rank-tiebreak__options">
             {options.map((option) => (
               <li
@@ -58,7 +70,7 @@ export function TieBreakControl({ options, result, busy, onChoose }: Props) {
                   type="button"
                   className="rank-card__action"
                   data-testid="tie-break-winner"
-                  disabled={busy}
+                  disabled={busy || !canChoose}
                   aria-label={`Choose ${option.label} as tie-break winner`}
                   onClick={() => onChoose(option.ref)}
                 >

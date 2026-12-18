@@ -12,6 +12,8 @@ const META_KEYS = new Set([
   "legacy_candidate_id",
 ]);
 
+const KNOWN_KEYS = new Set([...META_KEYS, "heard_as", "grounds", "unsure"]);
+
 function textValue(value: unknown): string | null {
   if (typeof value === "string") return value.length > 0 ? value : null;
   if (typeof value === "number" || typeof value === "boolean") {
@@ -83,16 +85,6 @@ function intertextParts(value: unknown): {
 }
 
 export function ReadingNotes({ body }: Props) {
-  const known = new Set([
-    "english",
-    "heard_as",
-    "grounds",
-    "unsure",
-    "schema",
-    "schema_version",
-    "maybe_more_than_the_sentence",
-    "legacy_candidate_id",
-  ]);
   const heardAs = textValue(body.heard_as);
   const grounds = textValue(body.grounds);
   const unsure = textValue(body.unsure);
@@ -101,7 +93,7 @@ export function ReadingNotes({ body }: Props) {
   const intertexts = Array.isArray(body.intertexts) ? body.intertexts : [];
   const intertextsIsList = intertexts.length > 0;
   const extras = Object.entries(body).filter(([key, value]) => {
-    if (known.has(key)) return false;
+    if (KNOWN_KEYS.has(key)) return false;
     if (key === "notes" && notesIsList) return false;
     if (key === "intertexts" && intertextsIsList) return false;
     return isMeaningful(value);
