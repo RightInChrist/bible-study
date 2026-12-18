@@ -15,13 +15,20 @@ import { useRef } from "react";
 
 import type {
   AvailableCandidate,
-  CandidateRef,
   CandidateResponse,
+  CandidateResponseRef,
   RankingEntry,
+  ReadingCandidateCard,
 } from "../../api/types";
 import { parseStructured } from "../../candidates/parseStructured";
 import { SourcesSeen } from "../SourcesSeen";
 import { CandidateNotes } from "./CandidateNotes";
+import {
+  candidateResponseRefLabel,
+  readingFlagText,
+  readingHasFlag,
+  readingProvenanceText,
+} from "./reading";
 
 interface Props {
   entry: RankingEntry;
@@ -37,11 +44,8 @@ interface Props {
   onDragEnd(): void;
 }
 
-function refLabel(ref: CandidateRef): string {
-  if (ref.kind === "translation") {
-    return `${ref.name} · ${ref.verse_range}`;
-  }
-  return `claude · candidate ${ref.candidate_id}`;
+function refLabel(ref: CandidateResponseRef): string {
+  return candidateResponseRefLabel(ref);
 }
 
 export function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }) {
@@ -62,9 +66,41 @@ export function ClaudeProvenance({ candidate }: { candidate: CandidateResponse }
   );
 }
 
+export function ReadingProvenance({
+  reading,
+}: {
+  reading: ReadingCandidateCard;
+}) {
+  return (
+    <div
+      className="rank-card__provenance"
+      title={readingProvenanceText(reading)}
+      data-testid="reading-provenance"
+    >
+      {readingProvenanceText(reading)}
+    </div>
+  );
+}
+
+export function ReadingFlag({ reading }: { reading: ReadingCandidateCard }) {
+  if (!readingHasFlag(reading.body)) return null;
+  return (
+    <div
+      className="rank-card__flag"
+      data-testid="reading-flag"
+      role="note"
+    >
+      {readingFlagText()}
+    </div>
+  );
+}
+
 export function cardText(card: AvailableCandidate): string {
   if (card.kind === "translation") {
     return card.text;
+  }
+  if (card.kind === "reading") {
+    return card.english;
   }
   const structured = parseStructured(card.candidate.candidate_text);
   return structured ? structured.english : card.candidate.candidate_text;
@@ -122,9 +158,12 @@ export function CandidateCard({
       </div>
       <div className="rank-card__body">
         <div className="rank-card__text">{text}</div>
+        {card.kind === "reading" ? <ReadingFlag reading={card} /> : null}
         <CandidateNotes card={card} suppressDragRef={suppressDragRef} />
         {card.kind === "claude" ? (
           <ClaudeProvenance candidate={card.candidate} />
+        ) : card.kind === "reading" ? (
+          <ReadingProvenance reading={card} />
         ) : (
           <div className="rank-card__provenance">
             {card.name} · {card.verse_range}
@@ -162,7 +201,9 @@ export function CandidateCard({
           title={
             card.kind === "translation"
               ? "Open-source candidates cannot be hidden"
-              : "Hide this combo from this sentence"
+              : card.kind === "reading"
+                ? "Hide this recipe from this sentence"
+                : "Hide this combo from this sentence"
           }
         >
           hide

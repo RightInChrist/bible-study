@@ -18,9 +18,11 @@ import { useCallback, useMemo, useRef } from "react";
 import type {
   AvailableCandidate,
   CandidateRef,
+  CandidateResponseRef,
   RankingEntry,
 } from "../../api/types";
 import { CandidateCard } from "./CandidateCard";
+import { readingCardFromRef } from "./reading";
 
 interface Props {
   entries: RankingEntry[];
@@ -37,9 +39,14 @@ interface Props {
  * Stable string key for one candidate ref. Used to look up the
  * available-candidate card and to match a list entry's identity.
  */
-export function candidateRefKey(ref: CandidateRef): string {
+export function candidateRefKey(
+  ref: CandidateRef | CandidateResponseRef,
+): string {
   if (ref.kind === "translation") {
     return `translation:${ref.name}:${ref.verse_range}`;
+  }
+  if (ref.kind === "reading") {
+    return `reading:${ref.reading_id}`;
   }
   return `claude:${ref.candidate_id}`;
 }
@@ -51,6 +58,9 @@ export function candidateRefForCard(card: AvailableCandidate): CandidateRef {
       name: card.name,
       verse_range: card.verse_range,
     };
+  }
+  if (card.kind === "reading") {
+    return { kind: "reading", reading_id: card.reading_id };
   }
   return { kind: "claude", candidate_id: card.candidate.candidate_id };
 }
@@ -69,13 +79,26 @@ export function entryForCard(
 
 export function buildCardLookup(
   cards: AvailableCandidate[],
+  entries: RankingEntry[] = [],
 ): Map<string, AvailableCandidate> {
   const map = new Map<string, AvailableCandidate>();
   for (const card of cards) {
     if (card.kind === "translation") {
       map.set(`translation:${card.name}:${card.verse_range}`, card);
+    } else if (card.kind === "reading") {
+      map.set(`reading:${card.reading_id}`, card);
     } else {
       map.set(`claude:${card.candidate.candidate_id}`, card);
+    }
+  }
+  for (const entry of entries) {
+    const ref = entry.candidate_ref;
+    if (ref.kind !== "reading") continue;
+    const key = candidateRefKey(ref);
+    if (map.has(key)) continue;
+    const card = readingCardFromRef(ref);
+    if (card) {
+      map.set(key, card);
     }
   }
   return map;

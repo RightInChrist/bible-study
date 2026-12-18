@@ -25,6 +25,7 @@ import type {
   GsvCoverageResponse,
   GsvFormat,
   HideComboRequest,
+  HideRecipeRequest,
   MarkRedLetterRequest,
   MarkRedLetterResponse,
   RankingResponse,
@@ -36,6 +37,8 @@ import type {
   SentenceCandidatesResponse,
   SentenceListResponse,
   SentenceParallelResponse,
+  TieBreakRequest,
+  TieBreakResponse,
   UnmarkRedLetterRequest,
   UnmarkRedLetterResponse,
 } from "./types";
@@ -497,6 +500,140 @@ export function useHideCombo(): UseMutationResult<
     },
     onSuccess: (data, vars) => {
       queryClient.setQueryData(["rankings", vars.sentenceId], data);
+    },
+  });
+}
+
+const HIDDEN_COMBOS_SUFFIX: string = __STATIC__ ? "" : "/hidden-combos";
+const HIDDEN_RECIPES_SUFFIX: string = __STATIC__ ? "" : "/hidden-recipes";
+const TIE_BREAK_SUFFIX: string = __STATIC__ ? "" : "/tie-break";
+
+export interface UnhideComboArgs {
+  sentenceId: string;
+  version: number;
+  comboId: string;
+}
+
+export function useUnhideCombo(): UseMutationResult<
+  RankingResponse,
+  Error,
+  UnhideComboArgs
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sentenceId, version, comboId }: UnhideComboArgs) => {
+      if (__STATIC__) {
+        return Promise.reject(
+          new Error("hidden-combos are not available in static mode"),
+        );
+      }
+      const path = `/api/v1/sentences/${encodeURIComponent(sentenceId)}${HIDDEN_COMBOS_SUFFIX}/${encodeURIComponent(comboId)}`;
+      return apiFetch<RankingResponse>(path, {
+        method: "DELETE",
+        headers: { "If-Match": String(version) },
+      });
+    },
+    onSuccess: (data, vars) => {
+      queryClient.setQueryData(["rankings", vars.sentenceId], data);
+    },
+  });
+}
+
+export interface HideRecipeArgs {
+  sentenceId: string;
+  version: number;
+  body: HideRecipeRequest;
+}
+
+export function useHideRecipe(): UseMutationResult<
+  RankingResponse,
+  Error,
+  HideRecipeArgs
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sentenceId, version, body }: HideRecipeArgs) => {
+      if (__STATIC__) {
+        return Promise.reject(
+          new Error("hidden-recipes are not available in static mode"),
+        );
+      }
+      const path = `/api/v1/sentences/${encodeURIComponent(sentenceId)}${HIDDEN_RECIPES_SUFFIX}`;
+      return apiFetch<RankingResponse>(path, {
+        method: "POST",
+        headers: { "If-Match": String(version) },
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: (data, vars) => {
+      queryClient.setQueryData(["rankings", vars.sentenceId], data);
+    },
+  });
+}
+
+export interface UnhideRecipeArgs {
+  sentenceId: string;
+  version: number;
+  recipeId: string;
+}
+
+export function useUnhideRecipe(): UseMutationResult<
+  RankingResponse,
+  Error,
+  UnhideRecipeArgs
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sentenceId, version, recipeId }: UnhideRecipeArgs) => {
+      if (__STATIC__) {
+        return Promise.reject(
+          new Error("hidden-recipes are not available in static mode"),
+        );
+      }
+      const path = `/api/v1/sentences/${encodeURIComponent(sentenceId)}${HIDDEN_RECIPES_SUFFIX}/${encodeURIComponent(recipeId)}`;
+      return apiFetch<RankingResponse>(path, {
+        method: "DELETE",
+        headers: { "If-Match": String(version) },
+      });
+    },
+    onSuccess: (data, vars) => {
+      queryClient.setQueryData(["rankings", vars.sentenceId], data);
+    },
+  });
+}
+
+export interface TieBreakArgs {
+  sentenceId: string;
+  version: number;
+  body: TieBreakRequest;
+}
+
+export function useTieBreak(): UseMutationResult<
+  TieBreakResponse,
+  Error,
+  TieBreakArgs
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sentenceId, version, body }: TieBreakArgs) => {
+      if (__STATIC__) {
+        return Promise.reject(
+          new Error("tie-breaks are not available in static mode"),
+        );
+      }
+      const path = `/api/v1/sentences/${encodeURIComponent(sentenceId)}${TIE_BREAK_SUFFIX}`;
+      return apiFetch<TieBreakResponse>(path, {
+        method: "POST",
+        headers: { "If-Match": String(version) },
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: (data, vars) => {
+      queryClient.setQueryData<RankingResponse>(
+        ["rankings", vars.sentenceId],
+        (previous) =>
+          previous ? { ...previous, version: data.version } : previous,
+      );
     },
   });
 }
