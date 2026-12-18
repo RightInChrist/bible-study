@@ -114,6 +114,7 @@ def orphan_set_to_summary(orphan_set: OrphanSet) -> OrphanSummary:
                 ),
                 tie_break_count=orphan.dependents.tie_break_count,
                 hidden_combo_count=orphan.dependents.hidden_combo_count,
+                hidden_recipe_count=orphan.dependents.hidden_recipe_count,
                 run_item_count=orphan.dependents.run_item_count,
                 snapshot_count=orphan.dependents.snapshot_count,
             ),

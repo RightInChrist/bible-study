@@ -160,6 +160,18 @@ class ForeignKeyViolationError(DomainError):
         )
 
 
+class ReadingIntegrityError(DomainError):
+    status_code = 409
+    code = "reading_integrity"
+
+    def __init__(self, reading_id: str, reason: str) -> None:
+        super().__init__(
+            f"Reading {reading_id} failed the pre-commit check: {reason}",
+            details={"reading_id": reading_id, "reason": reason},
+        )
+        self.reading_id = reading_id
+
+
 class ReimportFailedError(DomainError):
     status_code = 500
     code = "reimport_failed"
@@ -193,6 +205,7 @@ __all__ = [
     "OrphansDetectedError",
     "OverlayRangeEmptiedError",
     "RangeReattachConflictError",
+    "ReadingIntegrityError",
     "RemapConflictError",
     "ReimportFailedError",
     "RunsActiveError",

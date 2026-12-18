@@ -39,10 +39,12 @@ from api.admin.transaction import TransactionOutcome, run_reimport_transaction
 from api.db import backup_retention as backup_retention_module
 from api.db.connection import open_connection
 from api.db.import_lock import acquire_import_lock
+from api.importer.errors import FixtureImportError
 from api.importer.manifest import (
     load_manifest,
     verify_manifest_files,
 )
+from api.importer.runner import has_loaded_readings
 from api.logging import get_logger
 
 
@@ -124,6 +126,10 @@ def _response_from_outcome(
         deleted=outcome.deleted,
         red_letter_effective_before=outcome.red_letter_effective_before,
         red_letter_effective_after=outcome.red_letter_effective_after,
+        readings_moved=outcome.readings_moved,
+        readings_placed=outcome.readings_placed,
+        readings_unmatched=outcome.readings_unmatched,
+        readings_rematched=outcome.readings_rematched,
     )
 
 
@@ -139,6 +145,7 @@ async def run_reimport(
     range_dispositions: (
         Mapping[str, RangeDisposition | dict[str, object]] | None
     ) = None,
+    refuse_loaded_readings: bool = False,
 ) -> ReimportResponse:
     """Orchestrate the full safe reimport (lock, preconditions, transaction)."""
     return await asyncio.to_thread(
@@ -149,6 +156,7 @@ async def run_reimport(
         orphan_fingerprint,
         sentence_dispositions,
         range_dispositions,
+        refuse_loaded_readings,
     )
 
 
@@ -163,8 +171,23 @@ def _locked_reimport_sync(
     range_dispositions: (
         Mapping[str, RangeDisposition | dict[str, object]] | None
     ),
+    refuse_loaded_readings: bool = False,
 ) -> ReimportResponse:
     with acquire_import_lock(db_path):
+        if refuse_loaded_readings:
+            conn = open_connection(db_path)
+            try:
+                loaded = has_loaded_readings(conn)
+            finally:
+                conn.close()
+            if loaded:
+                raise FixtureImportError(
+                    code="readings_loaded",
+                    message=(
+                        "readings are loaded; use re-import instead of the "
+                        "plain importer"
+                    ),
+                )
         return _reimport_sync(
             project_root,
             db_path,

@@ -26,9 +26,17 @@ from api.admin.orphans import (
     load_fixture_stage,
 )
 from api.admin.range_apply import apply_bound_mapping, apply_range_dispositions
+from api.admin.readings_reimport import (
+    apply_reading_moves,
+    apply_remapped_reading_states,
+    plan_reading_reimport,
+    rematch_unmatched_readings,
+    verify_readings_precommit,
+)
 from api.admin.remap import (
     apply_remap,
     deduplicate_hidden_combos,
+    deduplicate_hidden_recipes,
     find_remap_conflicts,
 )
 from api.admin.reimport_errors import (
@@ -73,6 +81,10 @@ class TransactionOutcome:
     deleted: int
     red_letter_effective_before: int
     red_letter_effective_after: int
+    readings_moved: int
+    readings_placed: int
+    readings_unmatched: int
+    readings_rematched: int
 
 
 def _utc_now() -> str:
@@ -196,11 +208,26 @@ def run_reimport_transaction(
             {orphan.sentence_id_old for orphan in fresh_set.orphan_sentences},
         )
         rewrites = _rewrites_with_rejects(fresh_set, plan)
+        reading_plan = plan_reading_reimport(
+            conn,
+            alignment,
+            plan.remap,
+            plan.delete_ids,
+        )
+        stage_texts = {
+            ref.sentence_id: ref.text for ref in stage.sentences
+        }
 
         # Apply sentence dispositions: deletes first, then the two-phase remap.
         delete_sentence_work(conn, plan.delete_ids)
         deduplicate_hidden_combos(conn, plan.remap, set(plan.delete_ids))
+        deduplicate_hidden_recipes(conn, plan.remap, set(plan.delete_ids))
         apply_remap(conn, plan.remap)
+        remap_moved, readings_placed = apply_remapped_reading_states(
+            conn,
+            reading_plan.remapped_readings,
+            stage_texts,
+        )
         apply_unattached_text_changes(conn, unattached_moves)
 
         # Then overlay-bound mapping, then range dispositions.
@@ -211,6 +238,14 @@ def run_reimport_transaction(
         import_result = importer_runner.import_fixtures(
             project_root=project_root, conn=conn
         )
+
+        move_stats = apply_reading_moves(conn, reading_plan.moves)
+        readings_rematched = rematch_unmatched_readings(
+            conn,
+            reading_plan.already_unmatched,
+            import_result.fixture_version,
+        )
+        verify_readings_precommit(conn)
 
         cosmetic_changes, remap_text_changes = build_text_change_records(
             fresh_set, plan, stage
@@ -243,6 +278,12 @@ def run_reimport_transaction(
             deleted=len(plan.delete_ids),
             red_letter_effective_before=effective_before,
             red_letter_effective_after=effective_after,
+            readings_moved=remap_moved + move_stats.moved,
+            readings_placed=readings_placed,
+            readings_unmatched=(
+                len(reading_plan.deleted_reading_ids) + move_stats.unmatched
+            ),
+            readings_rematched=readings_rematched,
         )
     except Exception as exc:
         if in_transaction:

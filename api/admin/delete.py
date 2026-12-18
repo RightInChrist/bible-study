@@ -58,9 +58,20 @@ def delete_sentence_work(
         # 2. rankings
         conn.execute("DELETE FROM rankings WHERE sentence_id = ?", (sentence_id,))
 
-        # 3. hidden_combos
+        # 3. hidden_combos and hidden_recipes
         conn.execute(
             "DELETE FROM hidden_combos WHERE sentence_id = ?", (sentence_id,)
+        )
+        conn.execute(
+            "DELETE FROM hidden_recipes WHERE sentence_id = ?", (sentence_id,)
+        )
+        conn.execute(
+            """
+            UPDATE readings
+            SET sentence_id = NULL, match_state = 'unmatched'
+            WHERE sentence_id = ?
+            """,
+            (sentence_id,),
         )
 
         # 4. generation_run_items (deleted, never NULLed — the CHECK forbids

@@ -10,7 +10,9 @@ from api.admin.schemas import (
     HealthResponse,
     ReimportRequest,
     ReimportResponse,
+    UnmatchedReadingsResponse,
 )
+from api.admin.readings import list_unmatched_readings
 from api.admin.reimport import run_reimport
 from api.admin.service import run_build_static
 from api.deps import db_connection
@@ -55,6 +57,17 @@ def fixture_status(conn=Depends(db_connection)) -> FixtureStatusResponse:
         stale=(db_hash != disk_hash),
         last_imported_at=last_imported_at,
     )
+
+
+@router.get(
+    "/admin/readings/unmatched",
+    response_model=UnmatchedReadingsResponse,
+    response_model_exclude_none=True,
+)
+def unmatched_readings_route(
+    conn=Depends(db_connection),
+) -> UnmatchedReadingsResponse:
+    return list_unmatched_readings(conn)
 
 
 @router.post(
