@@ -9,7 +9,8 @@
  *     bump the local version to match the server's version so the next
  *     save actually lands. Risky; explicit per Designer.
  */
-import type { CandidateRef, RankingEntry } from "../../api/types";
+import type { CandidateResponseRef, RankingEntry } from "../../api/types";
+import { candidateResponseRefLabel } from "./reading";
 
 export interface ConflictPayload {
   current_version: number;
@@ -24,11 +25,8 @@ interface Props {
   onDismiss(): void;
 }
 
-function refLabel(ref: CandidateRef): string {
-  if (ref.kind === "translation") {
-    return `${ref.name} · ${ref.verse_range}`;
-  }
-  return `claude · candidate ${ref.candidate_id}`;
+function refLabel(ref: CandidateResponseRef): string {
+  return candidateResponseRefLabel(ref);
 }
 
 export function ConflictModal({

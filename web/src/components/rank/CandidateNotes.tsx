@@ -10,6 +10,7 @@ import type { MutableRefObject } from "react";
 import type { AvailableCandidate } from "../../api/types";
 import { parseStructured } from "../../candidates/parseStructured";
 import { hasStructuredSections, StructuredCandidate } from "../StructuredCandidate";
+import { hasReadingNotes, ReadingNotes } from "./ReadingNotes";
 
 interface Props {
   card: AvailableCandidate;
@@ -17,9 +18,17 @@ interface Props {
 }
 
 export function CandidateNotes({ card, suppressDragRef }: Props) {
-  if (card.kind !== "claude") return null;
-  const structured = parseStructured(card.candidate.candidate_text);
-  if (!structured || !hasStructuredSections(structured)) return null;
+  let body: React.ReactNode = null;
+  if (card.kind === "claude") {
+    const structured = parseStructured(card.candidate.candidate_text);
+    if (!structured || !hasStructuredSections(structured)) return null;
+    body = <StructuredCandidate candidate={structured} showEnglish={false} />;
+  } else if (card.kind === "reading") {
+    if (!hasReadingNotes(card.body)) return null;
+    body = <ReadingNotes body={card.body} />;
+  } else {
+    return null;
+  }
   return (
     <details
       className="rank-card__notes"
@@ -44,7 +53,7 @@ export function CandidateNotes({ card, suppressDragRef }: Props) {
       >
         Notes
       </summary>
-      <StructuredCandidate candidate={structured} showEnglish={false} />
+      {body}
     </details>
   );
 }

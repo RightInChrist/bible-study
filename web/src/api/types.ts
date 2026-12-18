@@ -292,9 +292,78 @@ export interface ClaudeCandidateRef {
   candidate_id: number;
 }
 
-export type CandidateRef = TranslationCandidateRef | ClaudeCandidateRef;
+export interface ReadingRecipeInfo {
+  id: string;
+  name: string;
+  harness: string;
+  model: string;
+  effort: string;
+  listener?: string | null;
+}
+
+export interface ReadingNote {
+  label: string;
+  text: string;
+}
+
+export interface ReadingIntertext {
+  reference?: string;
+  type?: string;
+  note?: string;
+}
+
+export interface ReadingBody {
+  english?: string;
+  heard_as?: string | null;
+  notes?: ReadingNote[];
+  intertexts?: ReadingIntertext[];
+  grounds?: string | null;
+  unsure?: string | null;
+  maybe_more_than_the_sentence?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ReadingCandidateRef {
+  kind: "reading";
+  reading_id: string;
+}
+
+export interface ReadingCandidateResponseRef {
+  kind: "reading";
+  reading_id: string;
+  id?: string | null;
+  sentence_id?: string | null;
+  recipe?: ReadingRecipeInfo | null;
+  recipe_id?: string | null;
+  recipe_name?: string | null;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  listener?: string | null;
+  english?: string | null;
+  body?: ReadingBody | null;
+  generated_at?: string | null;
+  model_ran?: string | null;
+}
+
+export type CandidateRef =
+  | TranslationCandidateRef
+  | ClaudeCandidateRef
+  | ReadingCandidateRef;
+
+export type CandidateResponseRef =
+  | TranslationCandidateRef
+  | ClaudeCandidateRef
+  | ReadingCandidateResponseRef;
 
 export interface RankingEntry {
+  position: number;
+  rank: number;
+  tied_with_above: boolean;
+  candidate_ref: CandidateResponseRef;
+}
+
+export interface RankingEntryRequest {
   position: number;
   rank: number;
   tied_with_above: boolean;
@@ -322,9 +391,40 @@ export interface ClaudeCandidateCard {
   candidate: CandidateResponse;
 }
 
+export interface ReadingCandidateCard {
+  kind: "reading";
+  id: string;
+  reading_id: string;
+  sentence_id: string;
+  recipe: ReadingRecipeInfo;
+  recipe_id: string;
+  recipe_name: string;
+  harness: string;
+  model: string;
+  effort: string;
+  listener?: string | null;
+  english: string;
+  body: ReadingBody;
+  generated_at: string;
+  model_ran: string;
+}
+
 export type AvailableCandidate =
   | TranslationCandidateCard
-  | ClaudeCandidateCard;
+  | ClaudeCandidateCard
+  | ReadingCandidateCard;
+
+export interface HiddenRecipe {
+  sentence_id: string;
+  recipe_id: string;
+  hidden_at: string;
+}
+
+export type HiddenRecipeResponse = HiddenRecipe;
+
+export interface HideRecipeRequest {
+  recipe_id: string;
+}
 
 export interface RankingResponse {
   sentence_id: string;
@@ -333,10 +433,11 @@ export interface RankingResponse {
   entries: RankingEntry[];
   available_candidates: AvailableCandidate[];
   hidden_combos: HiddenCombo[];
+  hidden_recipes?: HiddenRecipe[];
 }
 
 export interface RankingWriteRequest {
-  entries: RankingEntry[];
+  entries: RankingEntryRequest[];
   notes: string | null;
 }
 
@@ -354,8 +455,8 @@ export interface TieBreakRequest {
 export interface TieBreakResponse {
   sentence_id: string;
   resolved_at: string;
-  winner: CandidateRef;
-  tied_against: CandidateRef[];
+  winner: CandidateResponseRef;
+  tied_against: CandidateResponseRef[];
   reason: string;
   version: number;
 }
@@ -380,7 +481,21 @@ export interface ClaudeWinner {
   sources_seen: string[];
 }
 
-export type SingleWinner = TranslationWinner | ClaudeWinner;
+export interface ReadingWinner {
+  kind: "reading";
+  reading_id: string;
+  recipe: ReadingRecipeInfo;
+  recipe_id: string;
+  recipe_name: string;
+  harness: string;
+  model: string;
+  effort: string;
+  listener?: string | null;
+  model_ran: string;
+  generated_at: string;
+}
+
+export type SingleWinner = TranslationWinner | ClaudeWinner | ReadingWinner;
 
 export interface GsvGreekChange {
   kind: SentenceTextChangeKind;
@@ -408,6 +523,21 @@ export interface GsvClaudeProvenance {
   greek_changes: GsvGreekChange[];
 }
 
+export interface GsvReadingProvenance {
+  kind: "reading";
+  reading_id: string;
+  recipe: ReadingRecipeInfo;
+  recipe_id: string;
+  recipe_name: string;
+  harness: string;
+  model: string;
+  effort: string;
+  listener?: string | null;
+  model_ran: string;
+  generated_at: string;
+  greek_changes: GsvGreekChange[];
+}
+
 export interface GsvTieProvenance {
   kind: "tie";
   entries: SingleWinner[];
@@ -430,6 +560,7 @@ export interface GsvUnrankedProvenance {
 export type GsvProvenance =
   | GsvTranslationProvenance
   | GsvClaudeProvenance
+  | GsvReadingProvenance
   | GsvTieProvenance
   | GsvTieBrokenProvenance
   | GsvUnrankedProvenance;

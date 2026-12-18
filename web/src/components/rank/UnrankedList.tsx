@@ -6,7 +6,12 @@
 import { useRef } from "react";
 
 import type { AvailableCandidate } from "../../api/types";
-import { cardText, ClaudeProvenance } from "./CandidateCard";
+import {
+  cardText,
+  ClaudeProvenance,
+  ReadingFlag,
+  ReadingProvenance,
+} from "./CandidateCard";
 import { candidateRefForCard, candidateRefKey } from "./CandidateList";
 import { CandidateNotes } from "./CandidateNotes";
 
@@ -59,9 +64,12 @@ export function UnrankedList({
           >
             <div className="rank-unranked-card__body">
               <div className="rank-card__text">{cardText(card)}</div>
+              {card.kind === "reading" ? <ReadingFlag reading={card} /> : null}
               <CandidateNotes card={card} suppressDragRef={suppressDragRef} />
               {card.kind === "claude" ? (
                 <ClaudeProvenance candidate={card.candidate} />
+              ) : card.kind === "reading" ? (
+                <ReadingProvenance reading={card} />
               ) : (
                 <div className="rank-card__provenance">
                   {card.name} · {card.verse_range}
@@ -77,13 +85,17 @@ export function UnrankedList({
               >
                 add to ranking
               </button>
-              {card.kind === "claude" ? (
+              {card.kind === "claude" || card.kind === "reading" ? (
                 <button
                   type="button"
                   className="rank-card__action rank-card__action--hide"
                   data-testid="unranked-card__hide"
                   onClick={() => onHide(card)}
-                  title="Hide this combo from this sentence"
+                  title={
+                    card.kind === "reading"
+                      ? "Hide this recipe from this sentence"
+                      : "Hide this combo from this sentence"
+                  }
                 >
                   hide
                 </button>

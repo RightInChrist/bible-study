@@ -22,13 +22,20 @@ import { useNavigate, useParams } from "react-router-dom";
 import { ApiError } from "../api/client";
 import {
   useHideCombo,
+  useHideRecipe,
   useRanking,
   useSaveRanking,
   useSentenceParallel,
   useSentencesByChapter,
+  useTieBreak,
+  useUnhideCombo,
+  useUnhideRecipe,
 } from "../api/hooks";
 import type {
   AvailableCandidate,
+  CandidateResponseRef,
+  HiddenCombo,
+  HiddenRecipe,
   RankingEntry,
   RankingResponse,
   SentenceListItem,
@@ -36,6 +43,7 @@ import type {
 } from "../api/types";
 import { AuthOnly } from "../components/AuthOnly";
 import { ChapterNav } from "../components/ChapterNav";
+import { cardText } from "../components/rank/CandidateCard";
 import {
   buildCardLookup,
   candidateRefForCard,
@@ -46,10 +54,20 @@ import {
   normalizeEntries,
 } from "../components/rank/CandidateList";
 import { ConflictModal, type ConflictPayload } from "../components/rank/ConflictModal";
+import { comboIdFor, HiddenList } from "../components/rank/HiddenList";
 import { KeyboardHelp } from "../components/rank/KeyboardHelp";
 import { NotesField } from "../components/rank/NotesField";
+import {
+  candidateResponseRefLabel,
+  toRequestCandidateRef,
+} from "../components/rank/reading";
 import { ReferenceStrip } from "../components/rank/ReferenceStrip";
 import { SaveBar } from "../components/rank/SaveBar";
+import {
+  TieBreakControl,
+  type TieBreakOption,
+  type TieBreakResultView,
+} from "../components/rank/TieBreakControl";
 import { UnrankedList } from "../components/rank/UnrankedList";
 import { isButtonLikeTarget, isEditableTarget } from "../lib/keyboard";
 
@@ -188,6 +206,10 @@ function RankEditor({
   const navigate = useNavigate();
   const saveMutation = useSaveRanking();
   const hideMutation = useHideCombo();
+  const hideRecipeMutation = useHideRecipe();
+  const unhideComboMutation = useUnhideCombo();
+  const unhideRecipeMutation = useUnhideRecipe();
+  const tieBreakMutation = useTieBreak();
 
   const [draftEntries, setDraftEntries] = useState<RankingEntry[]>(
     () => server.entries,
@@ -204,6 +226,14 @@ function RankEditor({
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<{
+    code: string;
+    message: string;
+  } | null>(null);
+  const [tieBreakResult, setTieBreakResult] =
+    useState<TieBreakResultView | null>(null);
+  const [isHiding, setIsHiding] = useState<boolean>(false);
+  const [isTieBreaking, setIsTieBreaking] = useState<boolean>(false);
   const saveInFlightRef = useRef<boolean>(false);
   const unrankedDragRef = useRef<string | null>(null);
   const [knownServer, setKnownServer] = useState<RankingResponse>(server);
@@ -245,8 +275,8 @@ function RankEditor({
   }, [draftEntries.length]);
 
   const cardLookup = useMemo(
-    () => buildCardLookup(server.available_candidates),
-    [server.available_candidates],
+    () => buildCardLookup(server.available_candidates, server.entries),
+    [server.available_candidates, server.entries],
   );
 
   const isDirty = useMemo(() => {
@@ -254,18 +284,32 @@ function RankEditor({
     return !entriesEqual(server.entries, draftEntries);
   }, [server.entries, server.notes, draftEntries, draftNotes]);
 
+  const hiddenRecipes = useMemo(
+    () => server.hidden_recipes ?? [],
+    [server.hidden_recipes],
+  );
+
   const unrankedCards = useMemo(() => {
     const rankedKeys = new Set(
       draftEntries.map((e) => candidateRefKey(e.candidate_ref)),
     );
     const hiddenKeys = new Set(server.hidden_combos.map(comboKey));
+    const hiddenRecipeIds = new Set(hiddenRecipes.map((r) => r.recipe_id));
     return server.available_candidates.filter((card) => {
       if (card.kind === "claude" && hiddenKeys.has(comboKey(card.candidate))) {
         return false;
       }
+      if (card.kind === "reading" && hiddenRecipeIds.has(card.recipe_id)) {
+        return false;
+      }
       return !rankedKeys.has(candidateRefKey(candidateRefForCard(card)));
     });
-  }, [draftEntries, server.available_candidates, server.hidden_combos]);
+  }, [
+    draftEntries,
+    server.available_candidates,
+    server.hidden_combos,
+    hiddenRecipes,
+  ]);
 
   const myIndex = sentencesInChapter.findIndex(
     (s) => s.sentence_id === sentenceId,
@@ -290,14 +334,21 @@ function RankEditor({
       }
       saveInFlightRef.current = true;
       setIsSaving(true);
+      setSaveError(null);
       try {
         const sentEntries = draftEntries;
         const sentNotes = draftNotes;
+        const requestEntries = sentEntries.map((entry) => ({
+          position: entry.position,
+          rank: entry.rank,
+          tied_with_above: entry.tied_with_above,
+          candidate_ref: toRequestCandidateRef(entry.candidate_ref),
+        }));
         const result = await saveMutation.mutateAsync({
           sentenceId,
           version: serverVersion,
           body: {
-            entries: sentEntries,
+            entries: requestEntries,
             notes: sentNotes === "" ? null : sentNotes,
           },
         });
@@ -313,6 +364,7 @@ function RankEditor({
         }
         setLastSavedAt(new Date().toISOString());
         setConflict(null);
+        setSaveError(null);
         if (!entriesUnchanged || !notesUnchanged) {
           return;
         }
@@ -325,8 +377,16 @@ function RankEditor({
         const payload = conflictFromError(err);
         if (payload) {
           setConflict(payload);
+        } else if (err instanceof ApiError) {
+          setSaveError({
+            code: err.body?.code ?? `http_${err.status}`,
+            message: err.body?.message ?? err.message,
+          });
         } else {
-          console.error("Ranking save failed:", err);
+          setSaveError({
+            code: "save_failed",
+            message: err instanceof Error ? err.message : "Ranking save failed",
+          });
         }
       } finally {
         saveInFlightRef.current = false;
@@ -346,11 +406,60 @@ function RankEditor({
     ],
   );
 
+  const recordMutationError = useCallback((err: unknown): void => {
+    const payload = conflictFromError(err);
+    if (payload) {
+      setConflict(payload);
+      return;
+    }
+    if (err instanceof ApiError) {
+      setSaveError({
+        code: err.body?.code ?? `http_${err.status}`,
+        message: err.body?.message ?? err.message,
+      });
+      return;
+    }
+    setSaveError({
+      code: "mutation_failed",
+      message: err instanceof Error ? err.message : "Request failed",
+    });
+  }, []);
+
   const onHide = useCallback(
     async (card: AvailableCandidate): Promise<void> => {
-      if (card.kind !== "claude") return;
-      const hiddenCombo = comboKey(card.candidate);
+      if (card.kind === "translation") return;
+      setIsHiding(true);
       try {
+        if (card.kind === "reading") {
+          const recipeId = card.recipe_id;
+          const result = await hideRecipeMutation.mutateAsync({
+            sentenceId,
+            version: serverVersion,
+            body: { recipe_id: recipeId },
+          });
+          setServerVersion(result.version);
+          setDraftEntries((prev) =>
+            normalizeEntries(
+              prev.filter((e) => {
+                if (e.candidate_ref.kind !== "reading") return true;
+                const lookup = cardLookup.get(
+                  candidateRefKey(e.candidate_ref),
+                );
+                if (lookup && lookup.kind === "reading") {
+                  return lookup.recipe_id !== recipeId;
+                }
+                if (e.candidate_ref.kind === "reading") {
+                  const entryRecipeId =
+                    e.candidate_ref.recipe_id ?? e.candidate_ref.recipe?.id;
+                  if (entryRecipeId) return entryRecipeId !== recipeId;
+                }
+                return true;
+              }),
+            ),
+          );
+          return;
+        }
+        const hiddenCombo = comboKey(card.candidate);
         const result = await hideMutation.mutateAsync({
           sentenceId,
           version: serverVersion,
@@ -372,16 +481,121 @@ function RankEditor({
           ),
         );
       } catch (err) {
-        const payload = conflictFromError(err);
-        if (payload) {
-          setConflict(payload);
-        } else {
-          console.error("Hide failed:", err);
-        }
+        recordMutationError(err);
+      } finally {
+        setIsHiding(false);
       }
     },
-    [sentenceId, hideMutation, serverVersion, cardLookup],
+    [
+      sentenceId,
+      hideMutation,
+      hideRecipeMutation,
+      serverVersion,
+      cardLookup,
+      recordMutationError,
+    ],
   );
+
+  const onUnhideCombo = useCallback(
+    async (combo: HiddenCombo): Promise<void> => {
+      setIsHiding(true);
+      try {
+        const result = await unhideComboMutation.mutateAsync({
+          sentenceId,
+          version: serverVersion,
+          comboId: comboIdFor(combo),
+        });
+        setServerVersion(result.version);
+      } catch (err) {
+        recordMutationError(err);
+      } finally {
+        setIsHiding(false);
+      }
+    },
+    [sentenceId, unhideComboMutation, serverVersion, recordMutationError],
+  );
+
+  const onUnhideRecipe = useCallback(
+    async (recipe: HiddenRecipe): Promise<void> => {
+      setIsHiding(true);
+      try {
+        const result = await unhideRecipeMutation.mutateAsync({
+          sentenceId,
+          version: serverVersion,
+          recipeId: recipe.recipe_id,
+        });
+        setServerVersion(result.version);
+      } catch (err) {
+        recordMutationError(err);
+      } finally {
+        setIsHiding(false);
+      }
+    },
+    [sentenceId, unhideRecipeMutation, serverVersion, recordMutationError],
+  );
+
+  const onTieBreak = useCallback(
+    async (winnerRef: CandidateResponseRef): Promise<void> => {
+      const topEntries = draftEntries.filter((e) => e.rank === 1);
+      const winnerKey = candidateRefKey(winnerRef);
+      const winnerEntry = topEntries.find(
+        (e) => candidateRefKey(e.candidate_ref) === winnerKey,
+      );
+      if (!winnerEntry) return;
+      const tiedAgainst = topEntries
+        .filter((e) => e !== winnerEntry)
+        .map((e) => toRequestCandidateRef(e.candidate_ref));
+      setIsTieBreaking(true);
+      try {
+        const result = await tieBreakMutation.mutateAsync({
+          sentenceId,
+          version: serverVersion,
+          body: {
+            winner: toRequestCandidateRef(winnerEntry.candidate_ref),
+            tied_against: tiedAgainst,
+          },
+        });
+        setServerVersion(result.version);
+        setTieBreakResult({
+          winner: result.winner,
+          tiedAgainst: result.tied_against,
+          resolvedAt: result.resolved_at,
+        });
+      } catch (err) {
+        recordMutationError(err);
+      } finally {
+        setIsTieBreaking(false);
+      }
+    },
+    [
+      draftEntries,
+      sentenceId,
+      serverVersion,
+      tieBreakMutation,
+      recordMutationError,
+    ],
+  );
+
+  const tieBreakOptions = useMemo<TieBreakOption[]>(() => {
+    const topEntries = draftEntries.filter((e) => e.rank === 1);
+    if (topEntries.length < 2) return [];
+    return topEntries.map((entry) => {
+      const key = candidateRefKey(entry.candidate_ref);
+      const card = cardLookup.get(key);
+      const baseLabel = candidateResponseRefLabel(entry.candidate_ref);
+      const label =
+        entry.candidate_ref.kind === "reading" &&
+        entry.candidate_ref.english
+          ? `${baseLabel} · ${entry.candidate_ref.english}`
+          : baseLabel;
+      const text = card
+        ? cardText(card)
+        : entry.candidate_ref.kind === "reading"
+          ? entry.candidate_ref.english ?? ""
+          : "";
+      return { key, ref: entry.candidate_ref, label, text };
+    });
+  }, [draftEntries, cardLookup]);
 
   const addCard = useCallback((card: AvailableCandidate): void => {
     const key = candidateRefKey(candidateRefForCard(card));
@@ -521,7 +735,10 @@ function RankEditor({
         case "h": {
           if (focusedIndex >= 0 && focusedIndex < count) {
             const entry = draftEntries[focusedIndex];
-            if (entry.candidate_ref.kind === "claude") {
+            if (
+              entry.candidate_ref.kind === "claude" ||
+              entry.candidate_ref.kind === "reading"
+            ) {
               const card = cardLookup.get(candidateRefKey(entry.candidate_ref));
               if (card) {
                 void onHide(card);
@@ -585,6 +802,12 @@ function RankEditor({
       <ReferenceStrip parallel={parallel} />
       <div className="rank-page__body">
         <div className="rank-page__main">
+          <TieBreakControl
+            options={tieBreakOptions}
+            result={tieBreakResult}
+            busy={isTieBreaking}
+            onChoose={(ref) => void onTieBreak(ref)}
+          />
           <CandidateList
             entries={draftEntries}
             cardLookup={cardLookup}
@@ -605,6 +828,13 @@ function RankEditor({
         </div>
         <div className="rank-page__sidebar">
           <NotesField value={draftNotes} onChange={setDraftNotes} />
+          <HiddenList
+            hiddenCombos={server.hidden_combos}
+            hiddenRecipes={hiddenRecipes}
+            busy={isHiding}
+            onUnhideCombo={(combo) => void onUnhideCombo(combo)}
+            onUnhideRecipe={(recipe) => void onUnhideRecipe(recipe)}
+          />
           <button
             type="button"
             className="rank-help-btn"
@@ -621,6 +851,16 @@ function RankEditor({
           ) : null}
         </div>
       </div>
+      {saveError ? (
+        <div
+          className="error-block"
+          role="alert"
+          data-testid="rank-save-error"
+        >
+          <span className="error-block__code">{saveError.code}</span>
+          <strong>{saveError.message}</strong>
+        </div>
+      ) : null}
       <SaveBar
         isSaving={isSaving || saveMutation.isPending}
         isDirty={isDirty}
