@@ -180,6 +180,15 @@ def imported_db(migrated_db: Path, project_root: Path) -> Path:
     return migrated_db
 
 
+@pytest.fixture(scope="session")
+def readings_source_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One imported DB for the readings runner's tests, which only read it."""
+    path = tmp_path_factory.mktemp("readings_source") / "bible_study.db"
+    _apply_0001_init(path)
+    import_fixtures(project_root=_PROJECT_ROOT, db_path=path)
+    return path
+
+
 @pytest.fixture
 def p12_project_root(project_root: Path, tmp_path: Path) -> Path:
     """A separate fixtures copy with Matthew 13:1-2 merged into one sentence."""
