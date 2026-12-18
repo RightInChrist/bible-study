@@ -1192,6 +1192,69 @@ def test_hide_recipe_renumbers_remaining_entries_and_recomputes_status(
     assert _ranking_status(imported_db, "mat-5-5") == "partial"
 
 
+@pytest.mark.parametrize(
+    ("ranks", "expected"),
+    [
+        # BSB 1st, reading and BLB tied 2nd: BLB stays behind BSB.
+        ((1, 2, 2), [("BSB", 1, False), ("BLB", 2, False)]),
+        # All three tied, the reading in the middle: BSB and BLB stay tied.
+        ((1, 1, 1), [("BSB", 1, False), ("BLB", 1, True)]),
+        # BSB and the reading tied 1st, BLB after them: BLB stays behind BSB.
+        ((1, 1, 3), [("BSB", 1, False), ("BLB", 2, False)]),
+    ],
+)
+def test_hide_recipe_keeps_how_the_other_entries_rank_against_each_other(
+    client: TestClient,
+    imported_db: Path,
+    tmp_path: Path,
+    writable_headers: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    ranks: tuple[int, int, int],
+    expected: list[tuple[str, int, bool]],
+) -> None:
+    root = tmp_path / "readings"
+    rid = "20261217T102030Z-00000041"
+    _load_reading(root, imported_db, capsys, "mat-5-4", reading_id=rid)
+    recipe_id = _recipe_id(imported_db, rid)
+    refs = [
+        {"kind": "translation", "name": "BSB", "verse_range": "5:3"},
+        {"kind": "reading", "reading_id": rid},
+        {"kind": "translation", "name": "BLB", "verse_range": "5:3"},
+    ]
+    ranked = client.put(
+        "/api/v1/sentences/mat-5-4/ranking",
+        json={
+            "entries": [
+                {
+                    "position": i + 1,
+                    "rank": ranks[i],
+                    "tied_with_above": i > 0 and ranks[i] == ranks[i - 1],
+                    "candidate_ref": refs[i],
+                }
+                for i in range(3)
+            ],
+            "notes": None,
+        },
+        headers={**writable_headers, "If-Match": "0"},
+    )
+    assert ranked.status_code == 200, ranked.text
+    assert [e["rank"] for e in ranked.json()["entries"]] == list(ranks)
+    hide = client.post(
+        "/api/v1/sentences/mat-5-4/hidden-recipes",
+        json={"recipe_id": recipe_id},
+        headers={
+            **writable_headers,
+            "If-Match": str(ranked.json()["version"]),
+        },
+    )
+    assert hide.status_code == 200, hide.text
+    got = [
+        (e["candidate_ref"]["name"], e["rank"], e["tied_with_above"])
+        for e in hide.json()["entries"]
+    ]
+    assert got == expected
+
+
 def test_put_ranking_forbids_card_fields_in_reading_request_ref(
     client: TestClient,
     imported_db: Path,

@@ -990,8 +990,20 @@ def hide_recipe(
             (sentence_id, sentence_id, recipe_id),
         )
 
+        # Renumber from the saved ranks, not from the saved flags: an entry
+        # that was tied with a removed reading must not become tied with
+        # whatever stood above that reading.
+        kept = _entries_for_sentence(conn, sentence_id)
         remaining_entries = _normalize_ranks(
-            _entries_for_sentence(conn, sentence_id)
+            [
+                entry.model_copy(
+                    update={
+                        "tied_with_above": i > 0
+                        and entry.rank == kept[i - 1].rank
+                    }
+                )
+                for i, entry in enumerate(kept)
+            ]
         )
         conn.execute(
             "DELETE FROM ranking_entries WHERE sentence_id = ?",
