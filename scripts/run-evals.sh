@@ -30,6 +30,22 @@ KEY=$($V/bin/python -c 'from cryptography.fernet import Fernet;print(Fernet.gene
 mkdir $T/app $T/app/data; git -C $M archive $SHA | tar -x -C $T/app; cp $M/data/bible_study.db $T/app/data/
 ln -s $M/web/node_modules $T/app/web/node_modules
 (cd $T/app; env DATABASE_PATH=$T/app/data/bible_study.db $M/.venv/bin/python -m alembic -c api/migrations/alembic.ini upgrade head >$T/mig.log 2>&1
+  # The copy may hold loaded readings, and the plain importer refuses while it does. The suite's
+  # precondition is a database with none, so clear them on the copy (rankings of readings first).
+  $M/.venv/bin/python - $T/app/data/bible_study.db >>$T/mig.log 2>&1 <<'CLEAR'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
+if "reading_id" in cols("ranking_entries"):
+    c.execute("DELETE FROM ranking_entries WHERE reading_id IS NOT NULL")
+if "winner_reading_id" in cols("tie_break_decisions"):
+    c.execute("DELETE FROM tie_break_decisions WHERE winner_reading_id IS NOT NULL")
+for t in ("hidden_recipes", "readings", "recipes"):
+    if t in have:
+        c.execute(f"DELETE FROM {t}")
+c.commit()
+CLEAR
   # The suite's precondition is `make import`: migrate, then import the commit's own fixtures.
   DATABASE_PATH=$T/app/data/bible_study.db $M/.venv/bin/python -m scripts.import_fixtures >>$T/mig.log 2>&1 || { echo "import failed"; exit 1; }
   DATABASE_PATH=$T/app/data/bible_study.db exec $M/.venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port $BP) >$T/bible.log 2>&1 & BPID=$!
