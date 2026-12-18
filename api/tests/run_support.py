@@ -5,6 +5,7 @@ import functools
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -50,12 +51,24 @@ def short_tmp_dir() -> Iterator[Path]:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def client_hello(server_name: str | None) -> bytes:
+    """The first bytes a real TLS client sends, made by OpenSSL."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    sent = ssl.MemoryBIO()
+    client = context.wrap_bio(ssl.MemoryBIO(), sent, server_hostname=server_name)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    return sent.read()
+
+
 class EchoServer:
     """A loopback TCP server that answers every message with its own name."""
 
     def __init__(self, name: str) -> None:
         self.name = name
         self.accepted = 0
+        self.received: list[bytes] = []
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port: int = self._listener.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
@@ -68,7 +81,8 @@ class EchoServer:
                 return
             self.accepted += 1
             with conn:
-                if conn.recv(4096):
+                if message := conn.recv(4096):
+                    self.received.append(message)
                     conn.sendall(f"{self.name} answered".encode())
 
     def dial(self) -> socket.socket:

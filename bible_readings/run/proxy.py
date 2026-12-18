@@ -1,17 +1,32 @@
-"""The sandbox's only way out: CONNECT to exactly one named host, port 443.
+"""The sandbox's only network route: TLS to exactly one named host, port 443.
 
 Ported from the mini factory's ``src/proxy.mjs`` (minifac-benchmarks). It
-listens on a unix socket that is mounted into the sandbox; everything but a
+listens on a unix socket that is mounted into the sandbox. Everything but a
 CONNECT to the one allowed host and port gets a 403 and is recorded.
+
+Many sites can share the allowed host's address, so the CONNECT name alone
+doesn't say who is reached. Inside the tunnel nothing is passed on until the
+client has sent a TLS ClientHello whose only server name is the allowed host;
+anything else closes the tunnel and is recorded. So two things are
+guaranteed: the TCP destination, and the server name TLS starts with. An
+encrypted ClientHello is refused whatever its plain name says, because the
+server would follow the hidden one.
+
+Everything after that is encrypted. The proxy can't see a request whose inner
+Host header names another site, or a later ClientHello on the same
+connection; what happens to those is up to the provider's edge.
 """
 from __future__ import annotations
 
 import re
 import socket
 import threading
+import time
 from pathlib import Path
 from types import TracebackType
 from typing import Callable
+
+from bible_readings.run.client_hello import HelloError, is_hello_for
 
 _MAX_HEADER_BYTES = 8 * 1024
 _MAX_REFUSED = 50
@@ -56,6 +71,7 @@ class AllowlistProxy:
         dial: Callable[[], socket.socket] | None = None,
     ) -> None:
         self._socket_path = socket_path
+        self._allowed_host = allowed_host
         self._allowed_target = f"{allowed_host}:443"
         self._dial = dial or (
             lambda: socket.create_connection(
@@ -105,11 +121,42 @@ class AllowlistProxy:
             self._open.discard(sock)
         _close(sock)
 
-    def _refuse(self, client: socket.socket, what: str) -> None:
+    def _record(self, what: str) -> None:
         with self._lock:
             if len(self._refused) < _MAX_REFUSED:
                 self._refused.append(ascii(what)[1:-1][:200])
+
+    def _refuse(self, client: socket.socket, what: str) -> None:
+        self._record(what)
         client.sendall(_FORBIDDEN)
+
+    def _allowed_hello(
+        self, client: socket.socket, received: bytes
+    ) -> bytes | None:
+        """What the client has sent, once it is a hello for the allowed host.
+
+        None means close the tunnel. ``received`` came with the CONNECT.
+        """
+        deadline = time.monotonic() + _HEADER_TIMEOUT_SECONDS
+        try:
+            while not is_hello_for(self._allowed_host, received):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise HelloError("unfinished TLS ClientHello")
+                client.settimeout(left)
+                try:
+                    chunk = client.recv(4096)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    if not received:
+                        return None  # Opened and never used.
+                    raise HelloError("unfinished TLS ClientHello")
+                received += chunk
+        except HelloError as exc:
+            self._record(str(exc))
+            return None
+        return received
 
     def _accept(self) -> None:
         while True:
@@ -162,11 +209,13 @@ class AllowlistProxy:
             _close(upstream)
             return
         try:
+            client.sendall(_ESTABLISHED)
+            hello = self._allowed_hello(client, early)
+            if hello is None:
+                return
             client.settimeout(None)
             upstream.settimeout(None)
-            client.sendall(_ESTABLISHED)
-            if early:
-                upstream.sendall(early)
+            upstream.sendall(hello)
             back = threading.Thread(
                 target=_pump, args=(upstream, client), daemon=True
             )

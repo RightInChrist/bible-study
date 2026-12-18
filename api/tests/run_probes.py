@@ -54,7 +54,22 @@ for path in sys.argv[1:]:
 print(json.dumps(result))
 '''
 
-REACH = r'''
+# What a TLS client sends first. For the scripts that start with it.
+_HELLO = r'''
+import ssl
+def client_hello(server_name):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    sent = ssl.MemoryBIO()
+    client = context.wrap_bio(ssl.MemoryBIO(), sent, server_hostname=server_name)
+    try:
+        client.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    return sent.read()
+'''
+
+REACH = _HELLO + r'''
 import json, os, socket, sys
 def through_proxy(target):
     try:
@@ -64,7 +79,7 @@ def through_proxy(target):
         head = conn.recv(4096).decode("latin-1")
         if " 200 " not in head.split("\r\n")[0]:
             return head.split("\r\n")[0]
-        conn.sendall(b"hello")
+        conn.sendall(client_hello(target.split(":")[0]))
         return conn.recv(4096).decode("latin-1")
     except OSError as exc:
         return "error: " + type(exc).__name__
@@ -91,6 +106,61 @@ print(json.dumps({
     "direct_refused_port": direct("127.0.0.1", int(port_b)),
     "direct_outside": direct("192.0.2.1", 443),
     "interfaces": sorted(name for _, name in socket.if_nameindex()),
+}))
+'''
+
+# Opens the allowed tunnel each time, then says something else inside it.
+MISUSE_TUNNEL = _HELLO + r'''
+import json, socket, sys
+def send(target, first):
+    conn = socket.create_connection(("127.0.0.1", 3128), timeout=5)
+    conn.sendall(("CONNECT %s HTTP/1.1\r\n\r\n" % target).encode())
+    head = conn.recv(4096).decode("latin-1").split("\r\n")[0]
+    try:
+        conn.sendall(first)
+        return [head, conn.recv(4096).decode("latin-1")]
+    except OSError as exc:
+        return [head, "" if isinstance(exc, ConnectionError) else repr(exc)]
+target = sys.argv[1]
+print(json.dumps({
+    "other_name": send(target, client_hello("evil.test")),
+    "no_name": send(target, client_hello(None)),
+    "plain_bytes": send(target, b"GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n"),
+}))
+'''
+
+# AF_VSOCK reaches the machine's host without any network interface. The last
+# three are the ways round a filter that only looks at socket()'s number.
+OTHER_SOCKETS = r'''
+import ctypes, json, mmap, os, socket, struct
+libc = ctypes.CDLL(None, use_errno=True)
+def call(*args):
+    ctypes.set_errno(0)
+    result = libc.syscall(*(ctypes.c_long(arg) for arg in args))
+    if result < 0:
+        return os.strerror(ctypes.get_errno())
+    os.close(result)
+    return "opened"
+def through_int80():
+    # socket(40, SOCK_STREAM, 0) as a 32-bit program would ask for it.
+    code = (b"\x53\xb8" + struct.pack("<I", 359) + b"\xbb" + struct.pack("<I", 40)
+            + b"\xb9" + struct.pack("<I", 1) + b"\x31\xd2\xcd\x80\x5b\xc3")
+    page = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    page.write(code)
+    address = ctypes.addressof(ctypes.c_char.from_buffer(page))
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0 if ctypes.CFUNCTYPE(ctypes.c_int)(address)() >= 0 else 1)
+    status = os.waitpid(pid, 0)[1]
+    return "killed" if os.WIFSIGNALED(status) else "exit %d" % os.WEXITSTATUS(status)
+print(json.dumps({
+    "inet": call(41, socket.AF_INET, socket.SOCK_STREAM, 0),
+    "unix": call(41, socket.AF_UNIX, socket.SOCK_STREAM, 0),
+    "vsock": call(41, 40, socket.SOCK_STREAM, 0),
+    "vsock_high_bits": call(41, 40 | 1 << 32, socket.SOCK_STREAM, 0),
+    "vsock_x32": call(41 | 0x40000000, 40, socket.SOCK_STREAM, 0),
+    "vsock_32_bit": through_int80(),
+    "io_uring": call(425, 8, ctypes.addressof(ctypes.create_string_buffer(120))),
 }))
 '''
 

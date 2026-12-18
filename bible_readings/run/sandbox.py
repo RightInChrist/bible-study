@@ -5,12 +5,14 @@ Inside there is an empty home, a private ``/tmp``, the system's read-only
 programs, whatever the caller mounts read-only, and one writable host
 directory at ``/out``. The network is a private namespace whose only way out
 is the unix socket of an :class:`~bible_readings.run.proxy.AllowlistProxy`.
+A seccomp filter blocks AF_VSOCK, which no network namespace covers.
 
 The environment is built here from nothing and reaches the harness as an
 environment, never as arguments: ``systemd-run`` records command lines.
 """
 from __future__ import annotations
 
+import math
 import os
 import signal
 import subprocess
@@ -20,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Mapping
+
+from bible_readings.run.socket_filter import socket_filter
 
 HOME = "/home/agent"
 OUT = "/out"
@@ -48,6 +52,12 @@ class SandboxLimits:
     max_file_bytes: int = 256 * 1024**2
     max_output_bytes: int = 32 * 1024**2
 
+    def __post_init__(self) -> None:
+        # Time never passes a limit of nan or infinity.
+        for name, value in vars(self).items():
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(f"{name} must be finite and more than 0")
+
 
 @dataclass(frozen=True)
 class SandboxSpec:
@@ -70,12 +80,12 @@ class SandboxResult:
     stderr: bytes = field(repr=False)
 
 
-def _bwrap_args(spec: SandboxSpec) -> list[str]:
+def _bwrap_args(spec: SandboxSpec, filter_fd: int) -> list[str]:
     args = [
         "/usr/bin/bwrap", "--unsetenv", "XDG_RUNTIME_DIR",
         "--unsetenv", "INVOCATION_ID", "--unshare-all", "--die-with-parent",
         "--new-session", "--hostname", "sandbox", "--uid", "1000",
-        "--gid", "1000", "--cap-drop", "ALL",
+        "--gid", "1000", "--cap-drop", "ALL", "--seccomp", str(filter_fd),
     ]
     for path in (*_SYSTEM, *_ETC):
         if os.path.exists(path):
@@ -149,14 +159,16 @@ def run_sandboxed(
     """Run one command to its end, its timeout, or ``stop``."""
     started = time.monotonic()
     try:
-        process = subprocess.Popen(
-            [*_limit_args(limits), *_bwrap_args(spec)],
-            env=_environment(spec.env),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        with socket_filter() as filter_fd:
+            process = subprocess.Popen(
+                [*_limit_args(limits), *_bwrap_args(spec, filter_fd)],
+                env=_environment(spec.env),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                pass_fds=(filter_fd,),
+            )
     except OSError as exc:
         raise SandboxError(f"cannot start the sandbox: {exc}") from None
     assert process.stdout is not None and process.stderr is not None

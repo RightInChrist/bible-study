@@ -153,6 +153,63 @@ def test_reaches_the_allowed_host_and_nothing_else(box: Path) -> None:
     assert f"CONNECT 127.0.0.1:{other.port}" in proxy.refused
 
 
+def test_the_allowed_tunnel_carries_tls_for_the_allowed_host_only(
+    box: Path,
+) -> None:
+    allowed = EchoServer("allowed")
+    try:
+        with AllowlistProxy(
+            box / "p.sock", "model.test", dial=allowed.dial
+        ) as proxy:
+            result = probe(
+                box, run_probes.MISUSE_TUNNEL, "model.test:443",
+                proxy_socket=box / "p.sock",
+            )
+            refused = proxy.refused
+    finally:
+        allowed.close()
+    assert result.exit_code == 0, result.stderr
+    # The tunnel opens, then closes with no answer.
+    opened = ["HTTP/1.1 200 Connection established", ""]
+    assert json.loads(result.stdout) == {
+        "other_name": opened, "no_name": opened, "plain_bytes": opened,
+    }
+    assert allowed.received == []
+    assert refused == (
+        "TLS server name evil.test", "TLS with no server name", "not TLS",
+    )
+
+
+def test_no_socket_to_the_machines_host_can_be_opened(box: Path) -> None:
+    """The network namespace doesn't cover AF_VSOCK, so a filter does."""
+    outside = subprocess.run(
+        ["/usr/bin/python3", "-c", run_probes.OTHER_SOCKETS],
+        capture_output=True, check=True,
+    )
+    if json.loads(outside.stdout)["vsock"] != "opened":
+        pytest.skip("this kernel has no AF_VSOCK to block")
+    result = probe(box, run_probes.OTHER_SOCKETS)
+    assert result.exit_code == 0, result.stderr
+    refused = "Operation not permitted"
+    assert json.loads(result.stdout) == {
+        "inet": "opened", "unix": "opened", "vsock": refused,
+        "vsock_high_bits": refused, "vsock_x32": refused,
+        "vsock_32_bit": "killed", "io_uring": refused,
+    }
+
+
+@pytest.mark.parametrize("change", [
+    {"timeout_seconds": float("nan")}, {"timeout_seconds": float("inf")},
+    {"timeout_seconds": 0.0}, {"timeout_seconds": -1.0}, {"memory_bytes": 0},
+    {"max_tasks": -1}, {"max_file_bytes": 0}, {"max_output_bytes": -5},
+])
+def test_a_limit_that_would_never_bite_is_refused(
+    change: dict[str, float]
+) -> None:
+    with pytest.raises(ValueError, match=next(iter(change))):
+        SandboxLimits(**change)  # type: ignore[arg-type]
+
+
 def _heartbeat_stopped(box: Path) -> bool:
     beat = box / "out" / "heartbeat"
     time.sleep(0.2)
