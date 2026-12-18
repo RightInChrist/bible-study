@@ -159,6 +159,15 @@ describe("SentenceRow", () => {
     expect(screen.queryByTestId("rank-affordance__badge")).toBeNull();
   });
 
+  it("links to the Compare tab beside the Rank entry point", async () => {
+    stubFetch();
+    renderWithProviders(
+      <SentenceRow sentence={listItem()} focused={false} onFocus={() => undefined} />,
+    );
+    const link = await screen.findByTestId("compare-affordance__link");
+    expect(link).toHaveAttribute("href", "/sentence/mat-5-3/compare");
+  });
+
   it("shows the ranked badge when the ranking has an entry", async () => {
     stubFetch(
       ranking({

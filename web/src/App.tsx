@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { StatusPill } from "./components/StatusPill";
 import { ChapterPage } from "./routes/ChapterPage";
 import { ChapterSummaryPage } from "./routes/ChapterSummaryPage";
+import { ComparePage } from "./routes/ComparePage";
 import { GsvPage } from "./routes/GsvPage";
 import { OrphanResolutionPage } from "./routes/OrphanResolutionPage";
 import { RankPage } from "./routes/RankPage";
@@ -32,6 +33,7 @@ export function App() {
         <Route path="/chapter/:chapter/summary" element={<ChapterSummaryPage />} />
         <Route path="/gsv/:chapter" element={<GsvPage />} />
         <Route path="/sentence/:id/rank" element={<RankPage />} />
+        <Route path="/sentence/:id/compare" element={<ComparePage />} />
         <Route path="/sentence/:id" element={<SentencePage />} />
         {__STATIC__ ? null : (
           <Route path={ADMIN_ORPHANS_ROUTE} element={<OrphanResolutionPage />} />

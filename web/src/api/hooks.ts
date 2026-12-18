@@ -37,6 +37,7 @@ import type {
   SentenceCandidatesResponse,
   SentenceListResponse,
   SentenceParallelResponse,
+  SentenceReadingsResponse,
   TieBreakRequest,
   TieBreakResponse,
   UnmarkRedLetterRequest,
@@ -174,6 +175,31 @@ export function useCreateRun(): UseMutationResult<RunResponse, Error, CreateRunR
 function _rankingPath(sentenceId: string): string {
   if (__STATIC__) return "";
   return `/api/v1/sentences/${encodeURIComponent(sentenceId)}/ranking`;
+}
+
+function _sentenceReadingsPath(sentenceId: string): string {
+  if (__STATIC__) return "";
+  return `/api/v1/sentences/${encodeURIComponent(sentenceId)}/readings`;
+}
+
+export function useSentenceReadings(
+  sentenceId: string | null,
+): UseQueryResult<SentenceReadingsResponse> {
+  return useQuery({
+    queryKey: ["sentences", "readings", sentenceId],
+    queryFn: () => {
+      if (sentenceId === null) {
+        throw new Error("sentenceId required");
+      }
+      if (__STATIC__) {
+        throw new Error("readings are not available in static mode");
+      }
+      return apiFetch<SentenceReadingsResponse>(
+        _sentenceReadingsPath(sentenceId),
+      );
+    },
+    enabled: sentenceId !== null && !__STATIC__,
+  });
 }
 
 export function useRanking(

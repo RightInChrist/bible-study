@@ -194,6 +194,13 @@ function RankAffordance({ sentenceId }: { sentenceId: string }) {
       >
         Rank →
       </Link>
+      <Link
+        to={`/sentence/${sentenceId}/compare`}
+        className="rank-affordance__link"
+        data-testid="compare-affordance__link"
+      >
+        Compare →
+      </Link>
       {hasSavedRanking ? (
         <span
           className="rank-affordance__badge"

@@ -27,6 +27,7 @@ from api.gsv.routes import router as gsv_router
 from api.lifespan import app_lifespan
 from api.middleware import CsrfMiddleware, HostAllowlistMiddleware
 from api.rankings.routes import router as rankings_router
+from api.readings.routes import router as readings_router
 from api.red_letter.routes import router as red_letter_router
 from api.runs.routes import router as runs_router
 from api.sentences.routes import router as sentences_router
@@ -50,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(sentences_router)
     app.include_router(runs_router)
     app.include_router(rankings_router)
+    app.include_router(readings_router)
     app.include_router(red_letter_router)
     app.include_router(gsv_router)
     app.include_router(chapters_router)
