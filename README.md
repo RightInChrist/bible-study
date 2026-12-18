@@ -28,7 +28,7 @@ Slice 2 lifts that stub to **full Matthew (28 chapters)**:
   `GET /api/v1/sentences?chapter=N`,
   `GET /api/v1/sentences/{sentence_id}/parallel`.
 - pytest suite covering the slice's invariants.
-- Eval seed (`bible_study_idempotent_import.py`) registered with the local
+- Eval fixture (`evals/fixtures/on-demand/bible.json` in `pagehub-io/platform`) registered with the local
   evals harness at `http://localhost:4002`.
 
 Deferred to follow-up slices: write endpoints (rankings / overlays /
@@ -39,11 +39,59 @@ test-only admin hooks, frontend.
 
 ```bash
 make install               # build .venv + install deps
-make migrate               # apply the 0001_init alembic revision
+make migrate               # apply alembic head (currently 0002_runs_no_dollar_cost)
 make import                # hash-verify fixtures and load into SQLite
 make dev                   # run the FastAPI server on http://127.0.0.1:8000
 make test                  # run the pytest suite
 ```
+
+### Claude Code prerequisite (Slice 3a-redo)
+
+Translation generation spawns the `claude` CLI in a git worktree per
+sentence (CLAUDE.md §Generation mechanism). For runs to work:
+
+```bash
+which claude               # must resolve (Claude Code must be installed)
+claude --version           # must succeed (subscription must be logged in)
+```
+
+The bible-study process never sees an API key — it relies on whatever
+Claude Code is already authenticated as on the local machine. The
+runner sanity-checks `claude --version` at run-creation time and rejects
+with `claude_cli_unavailable` if the CLI isn't reachable.
+
+## Backing up and restoring
+
+The SQLite database is the only copy of your study work. Backups are
+written with `VACUUM INTO` into the `backups/` folder next to the database
+(`data/backups/` by default), with a name that includes the UTC time,
+reason, and a short random suffix.
+
+```bash
+make backup                       # write a manual backup and print its path
+make restore FILE=data/backups/bible_study-....db
+make nuke-db CONFIRM=1            # back up first, then delete the database
+```
+
+`make restore` refuses while the API is running. It first writes a
+`pre-restore` backup from the live database (which captures commits still
+in the WAL), then removes the stale `-wal`/`-shm` files, atomically copies
+the chosen backup in, and checks `PRAGMA integrity_check`; if the chosen
+file is bad, it restores the `pre-restore` copy instead. If the live
+database is too damaged to back up with `VACUUM INTO`, its files are moved
+aside into `backups/` as `<stem>-<UTC timestamp>-pre-restore-<hex>.db`
+(with `.corrupt` names for any `-wal`/`-shm` sidecars), and the restore
+continues. `make nuke-db` also refuses while the API is running.
+
+While the API runs, a periodic backup task writes a backup every
+`BACKUP_INTERVAL_SECONDS` when the database or WAL changed (skipping on
+startup when the newest periodic backup is already newer than both),
+keeping the
+newest `BACKUP_RETENTION_COUNT` plus the newest one per day for 14 days,
+capped by `BACKUP_HARD_CAP`. `pre-reimport` backups keep the newest
+`BACKUP_PRE_REIMPORT_KEEP`; `manual` and `pre-restore` backups are never
+pruned automatically. `make clean` removes build caches but leaves
+`data/*.db*` alone.
 
 ## Repository layout
 
@@ -108,7 +156,19 @@ after manually diffing the upstream changes.
 - Server refuses to start if `BIND_HOST` is not loopback, unless
   `BIND_HOST_ALLOW_NON_LOCAL=1` is set explicitly.
 
-## Eval seed
+## Evals
+
+Without Docker, on a copy of your database (nothing in `data/` is written):
+
+```bash
+PLATFORM_DIR=<platform checkout on master> scripts/run-evals.sh $(git rev-parse HEAD) bible-study-import
+PLATFORM_DIR=<platform checkout on master> scripts/run-evals.sh $(git rev-parse HEAD) bible-study-admin-reimport-and-build
+```
+
+The script refuses the other two collections, `bible-study-run` and `bible-study-run-context-window`,
+because they spend real Claude usage.
+
+Against a running evals service instead:
 
 ```bash
 # Start the API via the launcher (settings validator + opt-in env var fire here;
@@ -118,11 +178,16 @@ BIND_HOST=0.0.0.0 BIND_HOST_ALLOW_NON_LOCAL=1 \
   ENV=development \
   .venv/bin/python -m scripts.serve
 
-# Seed the requests + collection in the local evals service:
-.venv/bin/python ~/github/pagehub-io/platform/evals/seeds/bible_study_idempotent_import.py \
-  --bible-study-url http://host.docker.internal:8000
+# Load the requests + collections into the local evals service:
+make seed-evals
 
-# Trigger the run (collection_id printed by the seed script):
+# Tell the evals service where the API is. This creates the `default`
+# environment; if one exists, add `bible_study_url` to its variables instead:
+curl -X POST http://localhost:4002/v1/environments \
+  -H 'content-type: application/json' \
+  -d '{"name":"default","variables":[{"key":"bible_study_url","value":"http://host.docker.internal:8000","kind":"plain"}]}'
+
+# Trigger the run (collection ids: GET http://localhost:4002/v1/collections):
 curl -X POST http://localhost:4002/v1/runs \
   -H 'content-type: application/json' \
   -d '{"factory_key":"bible_study","collection_id":"<id>"}'

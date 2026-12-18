@@ -1,6 +1,7 @@
 {
   "ranges": [
     {
+      "key": "sermon-on-the-mount",
       "start_chapter": 5,
       "start_verse": 3,
       "end_chapter": 7,
@@ -9,6 +10,7 @@
       "note": "Sermon on the Mount — Jesus' direct address from Matthew 5:3 (first beatitude) through 7:27 (parable of the wise/foolish builders). 7:28-29 is Matthew's narrative coda."
     },
     {
+      "key": "come-to-me",
       "start_chapter": 11,
       "start_verse": 28,
       "end_chapter": 11,

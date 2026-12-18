@@ -3,20 +3,17 @@
 Architect §Components: routes are thin adapters over service functions.
 The static-site builder calls these directly (Hard decision #6).
 
-Designer Flow 1 step 4 needs a per-sentence ``is_red_letter`` signal so the
-left-edge red rule renders without the UI loading the full red-letter set.
-v1 slice has no overlays — this query handles only the source-ranges-only
-path. The next slice that authors overlays MUST swap to PLAN's canonical
-effective-set CTE (PLAN.md §Effective red-letter set query, around line 632)
-which uses an ``overlay_heads`` CTE to compute chain-leaf semantics, gates
-on the ``rejected=1`` column rather than ``operation='reject'``, and unions
-in manual-origin overlay heads with no ``source_range_id``.
+Red-letter membership comes from the canonical effective-set lookup in
+:mod:`api.red_letter.effective`; there is one implementation shared by
+every read path.
 """
 from __future__ import annotations
 
 import sqlite3
 
 from api.errors import SentenceNotFoundError
+from api.red_letter.effective import effective_red_letter_set
+from api.red_letter.service import effective_red_letter_provenance
 from api.sentences.schemas import (
     BibInterlinearWord,
     ByzantineVerse,
@@ -42,7 +39,7 @@ def list_sentences_in_chapter(conn: sqlite3.Connection, chapter: int) -> Sentenc
         """,
         (chapter,),
     ).fetchall()
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    red_letter_ids = effective_red_letter_set(conn)
     items = [
         SentenceListItem(
             sentence_id=row["sentence_id"],
@@ -93,7 +90,9 @@ def get_sentence_parallel(
 
     bib = _fetch_bib_for_range(conn, start_chapter, start_verse, end_chapter, end_verse)
 
-    red_letter_ids = _red_letter_sentence_ids(conn)
+    provenance_map = effective_red_letter_provenance(conn)
+    sid = sentence["sentence_id"]
+    red_letter_provenance = provenance_map.get(sid)
     return SentenceParallelResponse(
         sentence_id=sentence["sentence_id"],
         chapter=sentence["chapter"],
@@ -109,7 +108,8 @@ def get_sentence_parallel(
         byzantine=byzantine,
         english=english_columns,
         bib_interlinear=bib,
-        is_red_letter=sentence["sentence_id"] in red_letter_ids,
+        is_red_letter=red_letter_provenance is not None,
+        red_letter_provenance=red_letter_provenance,
     )
 
 
@@ -132,88 +132,6 @@ def _current_fixture_version(conn: sqlite3.Connection) -> str | None:
     if row is None:
         return None
     return row["manifest_hash"]
-
-
-def _red_letter_sentence_ids(conn: sqlite3.Connection) -> set[str]:
-    """Return the set of sentence_ids in the **effective** red-letter set.
-
-    v1 slice has no overlays — this implementation walks
-    ``red_letter_source_ranges`` only, with a defensive ``operation='reject'``
-    NOT EXISTS clause that is trivially satisfied while the overlay table is
-    empty. The next slice that authors overlays MUST replace this with PLAN's
-    canonical effective-set CTE (PLAN.md §Effective red-letter set query, ~line
-    632): an ``overlay_heads`` CTE for chain-leaf semantics, the ``rejected=1``
-    column rather than the ``operation='reject'`` shape, and a UNION ALL for
-    manual-origin overlay heads with no ``source_range_id``.
-    """
-    rows = conn.execute(
-        """
-        SELECT rls.start_sentence_id AS start_sid,
-               rls.end_sentence_id AS end_sid
-        FROM red_letter_source_ranges AS rls
-        WHERE NOT EXISTS (
-            SELECT 1 FROM red_letter_overlays AS rlo
-            WHERE rlo.source_range_id = rls.source_range_id
-              AND rlo.operation = 'reject'
-        )
-        """
-    ).fetchall()
-    if not rows:
-        return set()
-
-    sentence_ids: set[str] = set()
-    for row in rows:
-        start_sid = row["start_sid"]
-        end_sid = row["end_sid"]
-        sentence_ids.update(_sentence_ids_between(conn, start_sid, end_sid))
-    return sentence_ids
-
-
-def _sentence_ids_between(
-    conn: sqlite3.Connection, start_sentence_id: str, end_sentence_id: str
-) -> list[str]:
-    """Return every ``sentence_id`` from ``start`` to ``end`` inclusive in
-    canonical (chapter, ordinal_in_chapter) order.
-
-    Single source range may span multiple sentences (Designer Flow 3 allows
-    multi-sentence ranges within a chapter). We resolve the sentences by
-    looking up both endpoints' (chapter, ordinal_in_chapter) and selecting
-    every sentence inside that interval.
-    """
-    bookends = conn.execute(
-        """
-        SELECT sentence_id, chapter, ordinal_in_chapter
-        FROM sentences
-        WHERE sentence_id IN (?, ?)
-        """,
-        (start_sentence_id, end_sentence_id),
-    ).fetchall()
-    if len(bookends) < 2 and start_sentence_id != end_sentence_id:
-        # One endpoint missing — should be impossible given FK constraints.
-        return []
-    by_id = {row["sentence_id"]: row for row in bookends}
-    if start_sentence_id == end_sentence_id:
-        return [start_sentence_id] if start_sentence_id in by_id else []
-    start_row = by_id[start_sentence_id]
-    end_row = by_id[end_sentence_id]
-    rows = conn.execute(
-        """
-        SELECT sentence_id
-        FROM sentences
-        WHERE (chapter > ? OR (chapter = ? AND ordinal_in_chapter >= ?))
-          AND (chapter < ? OR (chapter = ? AND ordinal_in_chapter <= ?))
-        ORDER BY chapter, ordinal_in_chapter
-        """,
-        (
-            start_row["chapter"],
-            start_row["chapter"],
-            start_row["ordinal_in_chapter"],
-            end_row["chapter"],
-            end_row["chapter"],
-            end_row["ordinal_in_chapter"],
-        ),
-    ).fetchall()
-    return [row["sentence_id"] for row in rows]
 
 
 def _fetch_byzantine_for_range(

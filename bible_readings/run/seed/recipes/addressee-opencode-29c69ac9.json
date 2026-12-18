@@ -1,0 +1,10 @@
+{
+  "effort": "high",
+  "harness": "opencode",
+  "listener": "the person or group he is speaking to",
+  "model": "deepseek-v4.1-flash",
+  "name": "addressee-opencode",
+  "prompt_id": "listener-addressee-v1",
+  "prompt_sha256": "1c602403650a0a8fd1fb0866196edb8e7240ec20a9b84b49d13e543c0258064a",
+  "source_set_id": "BOTH_GREEK"
+}
