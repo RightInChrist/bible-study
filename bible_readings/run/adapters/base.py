@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Mapping, Protocol
 
-from bible_readings.schema import TokenCounts
+from bible_readings.schema import ModelSource, TokenCounts
 
 _MODEL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 _MAX_COUNT = 10**12
@@ -25,6 +25,9 @@ class EventSummary:
     """What the harness's own log says. Never taken from the answer."""
 
     model_reported: str | None
+    # Whether the provider named that model or only the harness's settings did.
+    # None when no model was named.
+    model_reported_by: ModelSource | None
     tokens: TokenCounts | None
 
 

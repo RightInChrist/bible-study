@@ -94,6 +94,25 @@ def test_validate_fails_for_bad_files(
     assert expected in text, text
 
 
+def test_validate_checks_who_named_the_model(tmp_path: Path) -> None:
+    root = tmp_path / "readings"
+    make_valid_root(root)
+    run_path = root / _READING_DIR / "run.json"
+    payload = read_json(run_path)
+    # Files written before the field existed stay valid: absent is unknown.
+    assert "model_reported_by" not in payload
+    assert validate(root) == []
+    for value, valid in (
+        ("provider", True), ("harness_config", True), ("model", False), ("", False),
+    ):
+        run_path.write_text(
+            json.dumps({**payload, "model_reported_by": value}), encoding="utf-8"
+        )
+        problems = validate(root)
+        assert (problems == []) == valid, value
+        assert valid or "model_reported_by" in str(problems[0])
+
+
 def test_validate_requires_grounds_for_listener_recipe(tmp_path: Path) -> None:
     root = tmp_path / "readings"
     make_valid_root(root, listener="disciple")

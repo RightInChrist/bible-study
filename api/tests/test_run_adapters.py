@@ -47,7 +47,11 @@ def test_claude_code_may_only_write_and_talks_to_the_go_endpoint() -> None:
     assert adapter.key_env == "ANTHROPIC_AUTH_TOKEN"
     command = list(launch.command)
     assert command[command.index("--tools") + 1] == "Write"
-    assert command[command.index("--allowedTools") + 1] == "Write"
+    # The one file, and nothing else is accepted without asking.
+    assert command[command.index("--allowedTools") + 1] == (
+        "Edit(//out/answer.json)"
+    )
+    assert command[command.index("--permission-mode") + 1] == "manual"
     assert "--dangerously-skip-permissions" not in command
     assert command[command.index("--model") + 1] == MODEL
     assert command[command.index("--effort") + 1] == "high"
@@ -77,6 +81,8 @@ def test_opencode_model_and_tokens_come_from_its_log() -> None:
     )
     assert OpenCodeAdapter(BINARY).read_events(stdout, stderr) == EventSummary(
         model_reported="DeepSeek-V4.1-Flash",
+        # OpenCode logs the model it was told to call, not the one that came.
+        model_reported_by="harness_config",
         tokens=TokenCounts(input_tokens=122, output_tokens=17, total_tokens=139),
     )
 
@@ -94,6 +100,7 @@ def test_claude_code_model_and_tokens_come_from_its_events() -> None:
     )
     assert ClaudeCodeAdapter(BINARY).read_events(stdout, b"") == EventSummary(
         model_reported="deepseek-v4.1-flash-1214",
+        model_reported_by="provider",
         tokens=TokenCounts(input_tokens=123, output_tokens=7, total_tokens=130),
     )
 
@@ -112,7 +119,7 @@ def test_claude_code_model_and_tokens_come_from_its_events() -> None:
 def test_a_damaged_log_gives_nothing_rather_than_an_error(
     adapter: HarnessAdapter, stdout: bytes
 ) -> None:
-    assert adapter.read_events(stdout, stdout) == EventSummary(None, None)
+    assert adapter.read_events(stdout, stdout) == EventSummary(None, None, None)
 
 
 def test_a_program_is_never_taken_from_the_current_directory(

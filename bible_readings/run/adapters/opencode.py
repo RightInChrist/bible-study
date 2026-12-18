@@ -97,6 +97,9 @@ class OpenCodeAdapter:
                 output_tokens, count(tokens.get("output")),
                 count(tokens.get("reasoning")),
             )
+        name = model_name(model)
         return EventSummary(
-            model_name(model), token_counts(input_tokens, output_tokens)
+            name,
+            "harness_config" if name else None,
+            token_counts(input_tokens, output_tokens),
         )

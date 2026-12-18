@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bible_readings.ids import new_reading_id
-from bible_readings.run.adapters.base import HarnessAdapter
+from bible_readings.run.adapters.base import EventSummary, HarnessAdapter
 from bible_readings.run.answer import (
     AnswerError,
     collect_answer,
@@ -163,8 +163,8 @@ def _holds_key(credential: Credential | None, *parts: bytes) -> bool:
 
 def _store(
     job: Job, settings: RunSettings, attempt: _Attempt, answer: bytes
-) -> tuple[str, list[str], str]:
-    """Check the answer and add it. Returns id, flags and the model that ran."""
+) -> tuple[str, list[str], EventSummary]:
+    """Check the answer and add it. Returns id, flags and the log's summary."""
     recipe = job.loaded.recipe
     harness = settings.harnesses[recipe.harness]
     if _holds_key(settings.credential, answer):
@@ -189,6 +189,7 @@ def _store(
         harness_version=harness.version,
         model_requested=recipe.model,
         model_reported=events.model_reported,
+        model_reported_by=events.model_reported_by,
         effort=recipe.effort,
         started_at=utc_text(attempt.started),
         ended_at=utc_text(attempt.ended),
@@ -209,7 +210,7 @@ def _store(
             id=new_reading_id(now=attempt.ended),
         )
     )
-    return reading_id, flags, events.model_reported
+    return reading_id, flags, events
 
 
 def _run_attempts(
@@ -238,9 +239,11 @@ def _run_attempts(
             if attempt.problem is not None:
                 raise attempt.problem
             assert attempt.answer is not None
-            record.reading_id, record.flags, record.model_reported = _store(
+            record.reading_id, record.flags, events = _store(
                 job, settings, attempt, attempt.answer
             )
+            record.model_reported = events.model_reported
+            record.model_reported_by = events.model_reported_by
         except AnswerError as exc:
             record.error, record.detail = exc.code, exc.detail
             if exc.code not in retryable:

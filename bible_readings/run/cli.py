@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import math
 import os
 import re
 import sys
@@ -57,6 +58,20 @@ _MAX_CONCURRENCY = 8
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,40}")
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError("must be a number more than 0")
+    return value
+
+
+def _run_count(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m bible_readings.run",
@@ -72,13 +87,17 @@ def _parser() -> argparse.ArgumentParser:
         "--db", required=True, type=Path, help="the app's SQLite database"
     )
     parser.add_argument(
-        "--limit", type=int, default=0, help="the most runs you allow to start"
+        "--limit", type=_run_count, default=0,
+        help="the most runs you allow to start",
     )
     parser.add_argument(
         "--concurrency", type=int, default=2,
         choices=range(1, _MAX_CONCURRENCY + 1), metavar="1-8",
     )
-    parser.add_argument("--timeout-seconds", type=float, default=600.0)
+    parser.add_argument(
+        "--timeout-seconds", type=_seconds, default=600.0,
+        help="the time limit for each attempt",
+    )
     parser.add_argument(
         "--dry-run", action="store_true",
         help="print each run and what it would be shown; start nothing",

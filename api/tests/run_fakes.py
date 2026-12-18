@@ -13,6 +13,7 @@ from bible_readings.run.adapters.base import (
     model_name,
     token_counts,
 )
+from bible_readings.schema import ModelSource
 
 # Standard library and Python 3.7 only: it runs on the sandbox's system Python.
 FAKE_SCRIPT = r'''
@@ -97,6 +98,7 @@ class FakeAdapter:
     provider_host: str | None = None
     key_env: str | None = None
     launches: int = 0
+    reported_by: ModelSource = "provider"
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def version_launch(self) -> HarnessLaunch:
@@ -122,7 +124,9 @@ class FakeAdapter:
                 tokens = token_counts(
                     count(event.get("in")), count(event.get("out"))
                 )
-        return EventSummary(model, tokens)
+        return EventSummary(
+            model, self.reported_by if model else None, tokens
+        )
 
 
 __all__ = ["FAKE_SCRIPT", "FakeAdapter"]

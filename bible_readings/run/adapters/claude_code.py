@@ -20,6 +20,9 @@ from bible_readings.run.adapters.base import (
 )
 
 _BINARY = "/opt/harness/claude"
+# Claude Code checks every file tool, Write included, against Edit rules; it
+# ignores a Write rule that has a path. "//" starts an absolute path.
+_ONE_FILE = "Edit(//out/answer.json)"
 _BASE_URL = "https://opencode.ai/inference/go/anthropic"
 
 
@@ -38,8 +41,9 @@ class ClaudeCodeAdapter:
         return HarnessLaunch(
             command=(
                 _BINARY, "-p", "--output-format", "stream-json", "--verbose",
-                "--tools", "Write", "--allowedTools", "Write",
-                "--permission-mode", "acceptEdits", "--strict-mcp-config",
+                "--tools", "Write", "--allowedTools", _ONE_FILE,
+                # Anything else would be asked about, and -p has nobody to ask.
+                "--permission-mode", "manual", "--strict-mcp-config",
                 "--disable-slash-commands", "--no-session-persistence",
                 "--model", model, "--effort", effort,
             ),
@@ -66,6 +70,7 @@ class ClaudeCodeAdapter:
                 usage = child(event, "usage")
         return EventSummary(
             model,
+            "provider" if model else None,
             token_counts(
                 add(
                     count(usage.get("input_tokens")),

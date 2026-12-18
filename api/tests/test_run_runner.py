@@ -20,7 +20,7 @@ from bible_readings.ids import recipe_id
 from bible_readings.run import runner
 from bible_readings.run.cli import main
 from bible_readings.run.sandbox import SandboxLimits, SandboxResult, SandboxSpec
-from bible_readings.schema import json_file_bytes
+from bible_readings.schema import ModelSource, json_file_bytes
 from bible_readings.store import ReadingStore, StoredReading
 from bible_readings.validate import validate
 
@@ -285,6 +285,21 @@ def test_another_model_is_kept_and_labelled(bench: Bench) -> None:
     assert bench.records()[0]["flags"] == ["model_differs"]
 
 
+@pytest.mark.parametrize("source", ["provider", "harness_config"])
+def test_the_reading_says_who_named_the_model(
+    bench: Bench, source: ModelSource
+) -> None:
+    bench.adapter.reported_by = source
+    bench.write_plan(bench.recipe())
+    assert bench.run() == 0
+    (reading,) = bench.readings()
+    assert reading.run.model_reported_by == source
+    stored = json.loads((reading.directory / "run.json").read_text())
+    assert stored["model_reported_by"] == source
+    assert bench.records()[0]["model_reported_by"] == source
+    assert validate(bench.root) == []
+
+
 def test_a_log_that_names_no_model_is_a_failure(bench: Bench) -> None:
     bench.adapter.modes = ["no_model"]
     bench.write_plan(bench.recipe())
@@ -307,6 +322,23 @@ def test_a_timeout_or_crash_fails_at_once_and_leaves_nothing(
     assert not (bench.root / "data").exists()
     assert validate(bench.root) == []
     assert bench.records()[0]["error"] == error
+
+
+@pytest.mark.parametrize("option, value", [
+    ("--timeout-seconds", "nan"), ("--timeout-seconds", "inf"),
+    ("--timeout-seconds", "-inf"), ("--timeout-seconds", "0"),
+    ("--timeout-seconds", "-1"), ("--timeout-seconds", "soon"),
+    ("--concurrency", "0"), ("--concurrency", "-1"), ("--limit", "-1"),
+])
+def test_a_number_that_is_no_limit_is_refused(
+    bench: Bench, capsys: pytest.CaptureFixture[str], option: str, value: str
+) -> None:
+    bench.write_plan(bench.recipe())
+    with pytest.raises(SystemExit) as stopped:
+        bench.run(f"{option}={value}")
+    assert stopped.value.code == 2
+    assert option in capsys.readouterr().err
+    assert bench.adapter.launches == 0
 
 
 def test_a_second_file_is_ignored_and_reported(bench: Bench) -> None:

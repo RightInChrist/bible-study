@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bible_readings.ids import new_reading_id
 from bible_readings.run.plan import RunKey
+from bible_readings.schema import ModelSource
 
 Outcome = Literal["finished", "failed", "already_finished", "not_started"]
 
@@ -31,6 +32,7 @@ class RunRecord(BaseModel):
     flags: list[str] = Field(default_factory=list)
     model_requested: str
     model_reported: str | None = None
+    model_reported_by: ModelSource | None = None
     extra_files: list[str] = Field(default_factory=list)
     refused_requests: list[str] = Field(default_factory=list)
 
